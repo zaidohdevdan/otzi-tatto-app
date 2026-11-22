@@ -1,0 +1,43 @@
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+jest.mock('react-native-safe-area-context', () => {
+  const mockReact = require('react');
+  const { View } = require('react-native');
+  return {
+    SafeAreaProvider: ({ children }: { children: unknown }) =>
+      mockReact.createElement(View, null, children),
+    SafeAreaView: ({ children, ...props }: { children: unknown }) =>
+      mockReact.createElement(View, props, children),
+    useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+  };
+});
+
+jest.mock('@react-native-community/slider', () => {
+  const mockReact = require('react');
+  const { View } = require('react-native');
+  return function MockSlider(props: Record<string, unknown>) {
+    return mockReact.createElement(View, {
+      testID: 'threshold-slider',
+      ...props,
+    });
+  };
+});
+
+jest.mock('lucide-react-native', () => {
+  const mockReact = require('react');
+  const { View } = require('react-native');
+  return new Proxy(
+    {},
+    {
+      get: (_target, prop) => {
+        if (prop === '__esModule') return true;
+        return function MockIcon(props: Record<string, unknown>) {
+          return mockReact.createElement(View, {
+            testID: `icon-${String(prop)}`,
+            ...props,
+          });
+        };
+      },
+    }
+  );
+});

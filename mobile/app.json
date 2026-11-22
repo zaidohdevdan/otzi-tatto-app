@@ -1,0 +1,59 @@
+{
+  "expo": {
+    "name": "Ötzi Tattoo",
+    "slug": "otzi-tattoo",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#09090b",
+    "ios": {
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Precisamos da câmera para fotografar sua arte e gerar o decalque.",
+        "NSPhotoLibraryUsageDescription": "Precisamos acessar sua galeria para selecionar uma arte.",
+        "NSPhotoLibraryAddUsageDescription": "Precisamos salvar o decalque gerado na sua galeria.",
+        "NSBluetoothAlwaysUsageDescription": "Precisamos do Bluetooth para conectar à sua impressora térmica."
+      }
+    },
+    "android": {
+      "backgroundColor": "#09090b",
+      "adaptiveIcon": {
+        "backgroundColor": "#09090b",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_ADMIN",
+        "android.permission.BLUETOOTH_SCAN",
+        "android.permission.BLUETOOTH_CONNECT"
+      ],
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-font",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Precisamos acessar sua galeria para selecionar a arte do decalque.",
+          "cameraPermission": "Precisamos da câmera para fotografar a arte do decalque."
+        }
+      ],
+      "expo-sharing",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Precisamos acessar sua galeria para salvar o decalque.",
+          "savePhotosPermission": "Precisamos salvar o decalque na sua galeria.",
+          "isAccessMediaLocationEnabled": false
+        }
+      ]
+    ],
+    "web": {
+      "favicon": "./assets/favicon.png"
+    }
+  }
+}

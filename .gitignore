@@ -1,0 +1,39 @@
+# OS / Windows WSL artifacts
+*:Zone.Identifier
+.DS_Store
+Thumbs.db
+
+# Dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native builds
+/mobile/android/
+/mobile/ios/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+
+# Environment & Secrets
+.env
+.env*.local
+
+# Logs & Cache
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+*.tsbuildinfo
+
+# Go backend
+/bin/
+*.exe
+*.test
+coverage.out
