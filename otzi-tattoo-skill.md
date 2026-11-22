@@ -95,10 +95,26 @@ Tom direto, profissional e confiante.
 
 ## 10. Critérios de aceite do MVP
 - [ ] Foto → preview em ≤ ~2 s em aparelho intermediário.
-- [ ] Impressão funcional em impressora térmica 58 mm.
-- [ ] Nenhuma chamada a serviço de IA no código.
-- [ ] Fluxo completo em ≤ 3 toques.
-- [ ] Erros de Bluetooth tratados com mensagem e ação.
+- [ ] Impressão funcional em impressora térmica 58 mm (hardware físico).
+- [x] Nenhuma chamada a serviço de IA no código.
+- [x] Fluxo completo em ≤ 3 toques (`HomeScreen` → `PreviewScreen` → `PrintScreen`).
+- [x] Erros de Bluetooth tratados com mensagem e ação (`PrintAdapterError` + `PrintScreen`).
+
+## 11. Tasks finalizadas e status atual
+
+### Finalizadas (`mobile/`)
+- [x] **Inicialização do app mobile:** Expo + TypeScript strict, NativeWind (`global.css`, `tailwind.config.js`), carregamento das fontes `Bebas Neue` e `Inter` em `mobile/App.tsx`.
+- [x] **Design System / UI (`mobile/components/ui/`):** componentes `Badge`, `Button`, `Card` e `Text` seguindo paleta dark (`bg-zinc-950` / `bg-zinc-900`) e CTA laranja (`bg-orange-600`).
+- [x] **Feature Capture (`mobile/features/capture/`):** `HomeScreen.tsx` e `useCapture.ts` com captura via câmera e galeria (`expo-image-picker`) e selo "Sem IA: 100% fiel ao seu traço original".
+- [x] **Feature Preview (`mobile/features/preview/`):** `PreviewScreen.tsx` com decalque em fundo branco puro, slider de limiar, inversão de cores, seleção de largura (`58 mm` / `80 mm`), ações "Refazer" e "Imprimir", além de download na galeria e compartilhamento (`mobile/lib/stencilExport.ts`).
+- [x] **Cliente da API de Stencil (`mobile/lib/stencilApi.ts`):** validação de limite de 10 MB, envio `multipart/form-data` para `/api/v1/stencil`, reprocessamento de parâmetros e fallback local em modo dev.
+- [x] **Feature Print (`mobile/features/print/`):** `PrintScreen.tsx` e `printAdapter.ts` com solicitação de permissões Bluetooth Android 12+ (`BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT`), listagem de impressoras pareadas, memória da última impressora usada, envio ESC/POS e tratamento de erros com ação de repetir.
+- [x] **Qualidade e testes automatizados (`mobile/`):** `npm run check` passando (`expo lint`, `prettier --check`, `tsc --noEmit` e Jest com 6 suítes / 22 testes em `HomeScreen.test.tsx`, `PreviewScreen.test.tsx`, `PrintScreen.test.tsx`, `printAdapter.test.ts`, `stencilApi.test.ts` e `stencilExport.test.ts`).
+
+### Pendentes
+- [ ] **Backend Go:** implementar `/cmd/api`, `/internal/stencil`, `/internal/http`, `/internal/store` e conjunto de regressão em `/internal/stencil/testdata`.
+- [ ] **Impressora térmica física:** instalar/vincular `react-native-bluetooth-escpos-printer` no Development Build e validar impressão real em 58 mm / 80 mm.
+- [ ] **Benchmark de latência:** validar foto → preview em ≤ ~2 s ponta a ponta em aparelho intermediário.
 
 ---
 
