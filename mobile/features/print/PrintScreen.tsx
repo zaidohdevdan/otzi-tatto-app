@@ -9,7 +9,8 @@ import {
   Printer,
   RefreshCw,
 } from 'lucide-react-native';
-import { Badge, Button, Card, Text } from '@/components/ui';
+import { Badge, Button, Card, StudioBackdrop, Text } from '@/components/ui';
+import { computePhysicalSizeCm, formatSizeCm } from '@/lib/stencilMetrics';
 import { BluetoothPrinter, PrintState, StencilResult } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import {
@@ -21,15 +22,22 @@ import {
 
 export interface PrintScreenProps {
   stencil: StencilResult;
+  scalePct?: number;
   onBackToPreview: () => void;
   onDone: () => void;
 }
 
 export function PrintScreen({
   stencil,
+  scalePct = 100,
   onBackToPreview,
   onDone,
 }: PrintScreenProps) {
+  const physicalSize = computePhysicalSizeCm(
+    stencil.widthPx,
+    stencil.heightPx,
+    scalePct
+  );
   const [printers, setPrinters] = useState<BluetoothPrinter[]>([]);
   const [selectedPrinter, setSelectedPrinter] =
     useState<BluetoothPrinter | null>(getLastUsedPrinter());
@@ -117,15 +125,29 @@ export function PrintScreen({
     printState.status === 'connecting' || printState.status === 'printing';
 
   return (
-    <SafeAreaView className="flex-1 bg-zinc-950 px-5 pb-6 pt-4">
+    <SafeAreaView className="flex-1 bg-[#070709] px-5 pb-6 pt-4">
+      <StudioBackdrop variant="subtle" />
+
       {/* Header */}
       <View className="flex-row items-center justify-between">
-        <Text variant="display" className="text-4xl leading-none">
-          IMPRESSÃO
-        </Text>
+        <View>
+          <View className="mb-1 flex-row items-center gap-1.5">
+            <View className="h-1.5 w-1.5 rounded-full bg-orange-500" />
+            <Text className="font-sans-semibold text-[10px] uppercase tracking-[2px] text-zinc-400">
+              SAÍDA TÉRMICA
+            </Text>
+          </View>
+          <Text variant="display" className="text-4xl leading-none">
+            IMPRESSÃO
+          </Text>
+          <View className="mb-1.5 mt-1 h-[2px] w-8 rounded-full bg-orange-500" />
+          <Text variant="caption" className="text-zinc-300">
+            {formatSizeCm(physicalSize.widthCm, physicalSize.heightCm)}
+          </Text>
+        </View>
         <Badge
           label={`${stencil.widthPx} px ESC/POS`}
-          icon={<Bluetooth size={14} color="#a1a1aa" />}
+          icon={<Bluetooth size={14} color="#fb923c" />}
         />
       </View>
 
@@ -202,17 +224,25 @@ export function PrintScreen({
                       accessibilityState={{ selected }}
                       onPress={() => setSelectedPrinter(printer)}
                       className={cn(
-                        'min-h-[52px] flex-row items-center justify-between rounded-lg border px-4 py-3 active:opacity-80',
+                        'min-h-[54px] flex-row items-center justify-between rounded-xl border px-4 py-3 active:opacity-80',
                         selected
-                          ? 'border-orange-600 bg-orange-600/15'
-                          : 'border-zinc-800 bg-zinc-950'
+                          ? 'border-orange-500 bg-orange-950/40'
+                          : 'border-zinc-800/90 bg-[#09090d]'
                       )}
                     >
-                      <View>
-                        <Text className="font-sans-semibold text-sm text-white">
-                          {printer.name}
-                        </Text>
-                        <Text variant="caption">{printer.address}</Text>
+                      <View className="flex-row items-center gap-3">
+                        <View
+                          className={cn(
+                            'h-2.5 w-2.5 rounded-full',
+                            selected ? 'bg-orange-500' : 'bg-zinc-700'
+                          )}
+                        />
+                        <View>
+                          <Text className="font-sans-semibold text-sm text-[#faf7f2]">
+                            {printer.name}
+                          </Text>
+                          <Text variant="caption">{printer.address}</Text>
+                        </View>
                       </View>
                       {printer.lastUsed ? (
                         <Badge label="Última usada" variant="neutral" />

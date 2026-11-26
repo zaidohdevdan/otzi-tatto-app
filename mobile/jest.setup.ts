@@ -23,6 +23,41 @@ jest.mock('@react-native-community/slider', () => {
   };
 });
 
+jest.mock('react-native-svg', () => {
+  const mockReact = require('react');
+  const { View } = require('react-native');
+  const createSvgMock = (name: string) =>
+    function MockSvgElement({
+      children,
+      ...props
+    }: {
+      children?: unknown;
+      [key: string]: unknown;
+    }) {
+      return mockReact.createElement(
+        View,
+        { testID: `svg-${name.toLowerCase()}`, ...props },
+        children
+      );
+    };
+  const Svg = createSvgMock('Svg');
+  return {
+    __esModule: true,
+    default: Svg,
+    Svg,
+    Defs: createSvgMock('Defs'),
+    LinearGradient: createSvgMock('LinearGradient'),
+    RadialGradient: createSvgMock('RadialGradient'),
+    Stop: createSvgMock('Stop'),
+    G: createSvgMock('G'),
+    Path: createSvgMock('Path'),
+    Circle: createSvgMock('Circle'),
+    Line: createSvgMock('Line'),
+    Rect: createSvgMock('Rect'),
+    Polygon: createSvgMock('Polygon'),
+  };
+});
+
 jest.mock('lucide-react-native', () => {
   const mockReact = require('react');
   const { View } = require('react-native');

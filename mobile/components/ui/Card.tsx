@@ -10,7 +10,7 @@ export function Card({ className, children, ...props }: CardProps) {
   return (
     <View
       className={cn(
-        'rounded-lg border border-zinc-800 bg-zinc-900 p-4',
+        'rounded-xl border border-zinc-800/90 border-t-zinc-700/45 bg-[#101015]/95 p-4',
         className
       )}
       {...props}

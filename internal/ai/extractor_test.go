@@ -1,0 +1,773 @@
+package ai
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func makeTestImage(w, h int) image.Image {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := color.NRGBA{R: 210, G: 170, B: 150, A: 255}
+			if x == w/2 || y == h/2 {
+				c = color.NRGBA{R: 20, G: 20, B: 20, A: 255}
+			}
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	return img
+}
+
+func makeTestPNGBase64(t *testing.T, w, h int) string {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, makeTestImage(w, h)); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+func TestExtractOpenAIMultipartRequestAndDecode(t *testing.T) {
+	outB64 := makeTestPNGBase64(t, 128, 128)
+	var gotAuth, gotModel, gotFidelity, gotBackground, gotSize, gotImgCT string
+	var hasResponseFormat bool
+	var gotImgBytes int
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/images/edits" {
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+		gotAuth = r.Header.Get("Authorization")
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			t.Fatalf("parse multipart: %v", err)
+		}
+		gotModel = r.FormValue("model")
+		gotFidelity = r.FormValue("input_fidelity")
+		gotBackground = r.FormValue("background")
+		gotSize = r.FormValue("size")
+		_, hasResponseFormat = r.MultipartForm.Value["response_format"]
+
+		files := r.MultipartForm.File["image"]
+		if len(files) != 1 {
+			t.Fatalf("expected 1 image file part, got %d", len(files))
+		}
+		gotImgCT = files[0].Header.Get("Content-Type")
+		f, err := files[0].Open()
+		if err != nil {
+			t.Fatalf("open image part: %v", err)
+		}
+		defer f.Close()
+		raw, _ := io.ReadAll(f)
+		gotImgBytes = len(raw)
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]string{
+				{"b64_json": outB64},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{
+		Provider:      "openai",
+		OpenAIAPIKey:  "test-openai-secret",
+		OpenAIBaseURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	outImg, provider, err := client.ExtractTattoo(context.Background(), makeTestImage(64, 64))
+	if err != nil {
+		t.Fatalf("ExtractTattoo failed: %v", err)
+	}
+	if provider != "openai" {
+		t.Fatalf("expected provider=openai, got %q", provider)
+	}
+	if outImg == nil || outImg.Bounds().Dx() != 128 || outImg.Bounds().Dy() != 128 {
+		t.Fatalf("unexpected decoded bounds: %v", outImg.Bounds())
+	}
+	if gotAuth != "Bearer test-openai-secret" {
+		t.Fatalf("unexpected Authorization header %q", gotAuth)
+	}
+	if gotModel != "gpt-image-1" || gotFidelity != "high" || gotBackground != "opaque" || gotSize != "auto" {
+		t.Fatalf("unexpected multipart fields: model=%q fidelity=%q bg=%q size=%q", gotModel, gotFidelity, gotBackground, gotSize)
+	}
+	if hasResponseFormat {
+		t.Fatal("must not send response_format to gpt-image-1 edits endpoint")
+	}
+	if gotImgCT != "image/png" || gotImgBytes < 50 {
+		t.Fatalf("expected Content-Type=image/png and non-empty PNG, got %q (%d bytes)", gotImgCT, gotImgBytes)
+	}
+}
+
+func TestExtractGeminiHeaderAndInlineData(t *testing.T) {
+	outB64 := makeTestPNGBase64(t, 96, 120)
+	var gotKeyHeader, gotRawQuery, gotPath string
+	var gotModalities []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotRawQuery = r.URL.RawQuery
+		gotKeyHeader = r.Header.Get("x-goog-api-key")
+
+		var payload struct {
+			Contents []struct {
+				Parts []struct {
+					InlineData *struct {
+						MimeType string `json:"mimeType"`
+						Data     string `json:"data"`
+					} `json:"inlineData"`
+					Text string `json:"text"`
+				} `json:"parts"`
+			} `json:"contents"`
+			GenerationConfig struct {
+				ResponseModalities []string `json:"responseModalities"`
+			} `json:"generationConfig"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode gemini request: %v", err)
+		}
+		gotModalities = payload.GenerationConfig.ResponseModalities
+		if len(payload.Contents) != 1 || len(payload.Contents[0].Parts) != 2 || payload.Contents[0].Parts[0].InlineData == nil {
+			t.Fatalf("expected inlineData + text prompt parts, got %+v", payload.Contents)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []any{
+				map[string]any{
+					"content": map[string]any{
+						"parts": []any{
+							map[string]any{
+								"inlineData": map[string]string{
+									"mimeType": "image/png",
+									"data":     outB64,
+								},
+							},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{
+		Provider:      "gemini",
+		GeminiAPIKey:  "test-gemini-secret",
+		GeminiModel:   "gemini-2.5-flash-image",
+		GeminiBaseURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	outImg, provider, err := client.ExtractTattoo(context.Background(), makeTestImage(64, 64))
+	if err != nil {
+		t.Fatalf("ExtractTattoo failed: %v", err)
+	}
+	if provider != "gemini" {
+		t.Fatalf("expected provider=gemini, got %q", provider)
+	}
+	if outImg.Bounds().Dx() != 96 || outImg.Bounds().Dy() != 120 {
+		t.Fatalf("unexpected decoded image bounds %v", outImg.Bounds())
+	}
+	if gotKeyHeader != "test-gemini-secret" {
+		t.Fatalf("expected x-goog-api-key header, got %q", gotKeyHeader)
+	}
+	if strings.Contains(gotRawQuery, "key") || gotRawQuery != "" {
+		t.Fatalf("API key must NOT appear in URL query string, got %q", gotRawQuery)
+	}
+	if gotPath != "/v1beta/models/gemini-2.5-flash-image:generateContent" {
+		t.Fatalf("unexpected gemini path %q", gotPath)
+	}
+	if len(gotModalities) != 1 || gotModalities[0] != "IMAGE" {
+		t.Fatalf("expected responseModalities=[IMAGE], got %v", gotModalities)
+	}
+}
+
+func TestExtractErrorMapping(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{name: "unauthorized", status: http.StatusUnauthorized, body: `{"error":{"message":"bad key"}}`, want: ErrUpstreamAuth},
+		{name: "forbidden_quota", status: http.StatusForbidden, body: `{"error":{"code":"insufficient_quota","message":"The free quota has been exhausted"}}`, want: ErrRateLimited},
+		{name: "rate_limited", status: http.StatusTooManyRequests, body: `{"error":{"message":"slow down"}}`, want: ErrRateLimited},
+		{name: "invalid_image_payload", status: http.StatusOK, body: `{"data":[{"b64_json":"not-valid-base64!!!"}]}`, want: ErrInvalidAIImage},
+		{name: "non_image_bytes", status: http.StatusOK, body: `{"data":[{"b64_json":"` + base64.StdEncoding.EncodeToString([]byte("hello world")) + `"}]}`, want: ErrInvalidAIImage},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			client, err := NewClient(Config{
+				Provider:      "openai",
+				OpenAIAPIKey:  "test-key",
+				OpenAIBaseURL: srv.URL,
+			})
+			if err != nil {
+				t.Fatalf("NewClient: %v", err)
+			}
+			_, _, err = client.ExtractTattoo(context.Background(), makeTestImage(32, 32))
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("expected error %v, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestLoadDotEnvRespectsExistingEnvAndQuotes(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	content := strings.Join([]string{
+		"# comment line",
+		`OTZI_TEST_QUOTED="hello world"`,
+		`export OTZI_TEST_SINGLE='single-val'`,
+		`OTZI_TEST_EXISTING=from-file`,
+	}, "\n")
+	if err := os.WriteFile(envPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write temp .env: %v", err)
+	}
+
+	t.Setenv("OTZI_TEST_EXISTING", "from-os")
+	t.Cleanup(func() {
+		_ = os.Unsetenv("OTZI_TEST_QUOTED")
+		_ = os.Unsetenv("OTZI_TEST_SINGLE")
+	})
+
+	LoadDotEnv(envPath)
+
+	if got := os.Getenv("OTZI_TEST_QUOTED"); got != "hello world" {
+		t.Fatalf("expected quoted value, got %q", got)
+	}
+	if got := os.Getenv("OTZI_TEST_SINGLE"); got != "single-val" {
+		t.Fatalf("expected single-quoted export value, got %q", got)
+	}
+	if got := os.Getenv("OTZI_TEST_EXISTING"); got != "from-os" {
+		t.Fatalf("expected existing OS env not to be overridden, got %q", got)
+	}
+}
+
+func TestExtractOpenRouterChatCompletionsImage(t *testing.T) {
+	outB64 := makeTestPNGBase64(t, 112, 140)
+	var gotPath, gotAuth, gotModel string
+	var gotModalities []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		var payload struct {
+			Model      string   `json:"model"`
+			Modalities []string `json:"modalities"`
+			Messages   []struct {
+				Content []struct {
+					Type string `json:"type"`
+				} `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode openrouter request: %v", err)
+		}
+		gotModel = payload.Model
+		gotModalities = payload.Modalities
+		if len(payload.Messages) != 1 || len(payload.Messages[0].Content) != 2 {
+			t.Fatalf("expected 1 user message with image + text, got %+v", payload.Messages)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{
+				map[string]any{
+					"message": map[string]any{
+						"images": []any{
+							map[string]any{
+								"image_url": map[string]string{
+									"url": "data:image/png;base64," + outB64,
+								},
+							},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{
+		Provider:          "openrouter",
+		OpenRouterAPIKey:  "test-openrouter-secret",
+		OpenRouterBaseURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	img, provider, err := client.ExtractTattoo(context.Background(), makeTestImage(64, 64))
+	if err != nil {
+		t.Fatalf("ExtractTattoo: %v", err)
+	}
+	if provider != "openrouter" {
+		t.Fatalf("expected provider=openrouter, got %q", provider)
+	}
+	if img.Bounds().Dx() != 112 || img.Bounds().Dy() != 140 {
+		t.Fatalf("unexpected decoded bounds %v", img.Bounds())
+	}
+	if gotPath != "/api/v1/chat/completions" {
+		t.Fatalf("expected /api/v1/chat/completions, got %q", gotPath)
+	}
+	if gotAuth != "Bearer test-openrouter-secret" {
+		t.Fatalf("unexpected Authorization header %q", gotAuth)
+	}
+	if gotModel != "google/gemini-2.5-flash-image" {
+		t.Fatalf("unexpected OpenRouter model %q", gotModel)
+	}
+	if len(gotModalities) != 2 || gotModalities[0] != "image" || gotModalities[1] != "text" {
+		t.Fatalf("expected modalities=[image text], got %v", gotModalities)
+	}
+
+	// Verify SSRF guard rejects remote HTTP image URLs returned by upstream.
+	ssrfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{
+				map[string]any{
+					"message": map[string]any{
+						"images": []any{
+							map[string]any{
+								"image_url": map[string]string{"url": "http://169.254.169.254/latest/meta-data/"},
+							},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer ssrfSrv.Close()
+
+	ssrfClient, err := NewClient(Config{
+		Provider:          "openrouter",
+		OpenRouterAPIKey:  "test-openrouter-secret",
+		OpenRouterBaseURL: ssrfSrv.URL + "/api/v1",
+	})
+	if err != nil {
+		t.Fatalf("NewClient ssrf: %v", err)
+	}
+	if _, _, err := ssrfClient.ExtractTattoo(context.Background(), makeTestImage(32, 32)); !errors.Is(err, ErrInvalidAIImage) {
+		t.Fatalf("expected ErrInvalidAIImage when upstream returns non-data URL, got %v", err)
+	}
+}
+
+func TestNewClientAutoDetectsOpenRouterFromOpenAIBaseURLAndIgnoresCodingModel(t *testing.T) {
+	t.Setenv("OTZI_AI_PROVIDER", "")
+	t.Setenv("AI_PROVIDER", "")
+	t.Setenv("OTZI_GEMINI_API_KEY", "")
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("OTZI_OPENROUTER_API_KEY", "")
+	t.Setenv("OPENROUTER_API_KEY", "")
+	t.Setenv("OTZI_OPENAI_API_KEY", "")
+	t.Setenv("OTZI_OPENAI_BASE_URL", "")
+	t.Setenv("OTZI_OPENAI_IMAGE_MODEL", "")
+	t.Setenv("OPENAI_IMAGE_MODEL", "")
+	t.Setenv("OPENAI_API_KEY", "ambient-or-key")
+	t.Setenv("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")
+	t.Setenv("OPENAI_MODEL", "qwen/qwen2.5-coder:free")
+
+	ext := NewFromEnv()
+	if ext == nil {
+		t.Fatal("expected NewFromEnv to auto-detect openrouter")
+	}
+	if ext.ProviderName() != "openrouter" {
+		t.Fatalf("expected provider=openrouter, got %q", ext.ProviderName())
+	}
+	c := ext.(*Client)
+	if c.cfg.OpenRouterModel != "google/gemini-2.5-flash-image" {
+		t.Fatalf("expected default OpenRouter image model, got %q", c.cfg.OpenRouterModel)
+	}
+
+	// Dedicated OTZI_OPENAI_API_KEY must NOT inherit ambient openrouter OPENAI_BASE_URL.
+	t.Setenv("OTZI_OPENAI_API_KEY", "sk-real-openai")
+	t.Setenv("OTZI_AI_PROVIDER", "openai")
+	ext2 := NewFromEnv()
+	if ext2 == nil || ext2.ProviderName() != "openai" {
+		t.Fatalf("expected explicit openai provider, got %v", ext2)
+	}
+	if got := ext2.(*Client).cfg.OpenAIBaseURL; got != "https://api.openai.com" {
+		t.Fatalf("expected https://api.openai.com when OTZI_OPENAI_API_KEY is set, got %q", got)
+	}
+
+	// Trailing /v1 normalization on explicit OpenAIBaseURL.
+	c3, err := NewClient(Config{
+		Provider:      "openai",
+		OpenAIAPIKey:  "sk-test",
+		OpenAIBaseURL: "https://api.openai.com/v1/",
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	if got := c3.(*Client).cfg.OpenAIBaseURL; got != "https://api.openai.com" {
+		t.Fatalf("expected stripped /v1 base URL, got %q", got)
+	}
+}
+
+func makeVisionSceneImage(w, h int) image.Image {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := color.NRGBA{R: 215, G: 175, B: 150, A: 255}
+			if x < 20 {
+				c = color.NRGBA{R: 20, G: 20, B: 25, A: 255}
+			} else if x >= 45 && x <= 95 && y >= 30 && y <= 110 && (x == 46 || x == 94 || y == 31 || y == 109 || (x+y)%6 == 0) {
+				c = color.NRGBA{R: 25, G: 25, B: 25, A: 255}
+			}
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	return img
+}
+
+func TestExtractGeminiVisionSuccess(t *testing.T) {
+	var gotPath, gotKeyHeader, gotRawQuery, gotMime string
+	var hasSchema bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotRawQuery = r.URL.RawQuery
+		gotKeyHeader = r.Header.Get("x-goog-api-key")
+
+		var reqBody struct {
+			GenerationConfig struct {
+				ResponseMimeType string         `json:"responseMimeType"`
+				ResponseSchema   map[string]any `json:"responseSchema"`
+			} `json:"generationConfig"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+			t.Fatalf("decode gemini vision request: %v", err)
+		}
+		gotMime = reqBody.GenerationConfig.ResponseMimeType
+		hasSchema = len(reqBody.GenerationConfig.ResponseSchema) > 0
+
+		respJSON := "```json\n" + `{
+			"tattoo_box": [180, 300, 820, 720],
+			"tattoo_parts": [
+				{"label": "upper", "box_2d": [200, 320, 500, 700]},
+				{"label": "lower", "box_2d": [500, 320, 800, 700]}
+			],
+			"exclude_boxes": [
+				{"label": "dark_side_shirt", "box_2d": [0, 0, 1000, 200]}
+			]
+		}` + "\n```"
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []any{
+				map[string]any{
+					"content": map[string]any{
+						"parts": []any{
+							map[string]string{"text": respJSON},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{
+		Provider:          "gemini_vision",
+		GeminiAPIKey:      "test-free-gemini-secret",
+		GeminiVisionModel: "gemini-2.5-flash",
+		GeminiBaseURL:     srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	outImg, provider, err := client.ExtractTattoo(context.Background(), makeVisionSceneImage(140, 140))
+	if err != nil {
+		t.Fatalf("ExtractTattoo failed: %v", err)
+	}
+	if provider != "gemini_vision" {
+		t.Fatalf("expected provider=gemini_vision, got %q", provider)
+	}
+	if gotKeyHeader != "test-free-gemini-secret" || gotRawQuery != "" {
+		t.Fatalf("expected x-goog-api-key header without URL query secret, got header=%q query=%q", gotKeyHeader, gotRawQuery)
+	}
+	if gotPath != "/v1beta/models/gemini-2.5-flash:generateContent" {
+		t.Fatalf("unexpected gemini_vision path %q", gotPath)
+	}
+	if gotMime != "application/json" || !hasSchema {
+		t.Fatalf("expected responseMimeType=application/json and responseSchema, got mime=%q schema=%v", gotMime, hasSchema)
+	}
+
+	nrgba := outImg.(*image.NRGBA)
+	ib := nrgba.Bounds()
+	side := nrgba.NRGBAAt(ib.Dx()/14, ib.Dy()/2)
+	if side.R != 255 || side.G != 255 || side.B != 255 {
+		t.Fatalf("expected excluded side background painted white, got %+v", side)
+	}
+}
+
+func TestExtractGeminiFallsBackToVisionOnRateLimit(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if strings.Contains(r.URL.Path, "gemini-2.5-flash-image") {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"free tier quota exhausted"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []any{
+				map[string]any{
+					"content": map[string]any{
+						"parts": []any{
+							map[string]string{
+								"text": `{"tattoo_box":[180,300,820,720],"tattoo_parts":[{"label":"motif","box_2d":[200,320,800,700]}],"exclude_boxes":[{"label":"side","box_2d":[0,0,1000,200]}]}`,
+							},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{
+		Provider:      "gemini",
+		GeminiAPIKey:  "test-gemini-secret",
+		GeminiBaseURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	outImg, provider, err := client.ExtractTattoo(context.Background(), makeVisionSceneImage(140, 140))
+	if err != nil {
+		t.Fatalf("expected fallback to gemini_vision to succeed, got %v", err)
+	}
+	if provider != "gemini_vision" {
+		t.Fatalf("expected fallback provider=gemini_vision, got %q", provider)
+	}
+	if outImg == nil || outImg.Bounds().Dx() < 140 {
+		t.Fatalf("unexpected fallback image bounds %v", outImg.Bounds())
+	}
+	if len(paths) != 2 ||
+		paths[0] != "/v1beta/models/gemini-2.5-flash-image:generateContent" ||
+		paths[1] != "/v1beta/models/gemini-3.5-flash-lite:generateContent" {
+		t.Fatalf("unexpected call sequence %v", paths)
+	}
+}
+
+func TestExtractQwenVisionSuccess(t *testing.T) {
+	var gotPath, gotAuth, gotModel string
+	var gotEnableThinking bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		var reqBody struct {
+			Model          string `json:"model"`
+			EnableThinking bool   `json:"enable_thinking"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+			t.Fatalf("decode qwen request: %v", err)
+		}
+		gotModel = reqBody.Model
+		gotEnableThinking = reqBody.EnableThinking
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{
+				map[string]any{
+					"message": map[string]any{
+						"content": `{"tattoo_box":{"xmin":250,"ymin":180,"xmax":750,"ymax":820}}`,
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{
+		Provider:             "qwen_vision",
+		DashScopeAPIKey:      "test-dashscope-secret",
+		DashScopeVisionModel: "qwen3.8-flash",
+		DashScopeBaseURL:     srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	outImg, provider, err := client.ExtractTattoo(context.Background(), makeVisionSceneImage(200, 200))
+	if err != nil {
+		t.Fatalf("ExtractTattoo failed: %v", err)
+	}
+	if provider != "qwen_vision" {
+		t.Fatalf("expected provider=qwen_vision, got %q", provider)
+	}
+	if gotPath != "/compatible-mode/v1/chat/completions" {
+		t.Fatalf("unexpected qwen path %q", gotPath)
+	}
+	if gotAuth != "Bearer test-dashscope-secret" || gotModel != "qwen3.8-flash" || gotEnableThinking {
+		t.Fatalf("unexpected request auth/model/thinking: auth=%q model=%q thinking=%v", gotAuth, gotModel, gotEnableThinking)
+	}
+	if outImg == nil || outImg.Bounds().Dx() < 140 {
+		t.Fatalf("unexpected output bounds %v", outImg.Bounds())
+	}
+}
+
+func TestExtractGeminiVisionFallsBackToQwenOnRateLimit(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if strings.Contains(r.URL.Path, ":generateContent") {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"free tier daily quota exceeded"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{
+				map[string]any{
+					"message": map[string]any{
+						"content": `{"tattoo_box":{"xmin":250,"ymin":180,"xmax":750,"ymax":820}}`,
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{
+		Provider:         "gemini_vision",
+		GeminiAPIKey:     "test-gemini-secret",
+		GeminiBaseURL:    srv.URL,
+		DashScopeAPIKey:  "test-dashscope-secret",
+		DashScopeBaseURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	outImg, provider, err := client.ExtractTattoo(context.Background(), makeVisionSceneImage(200, 200))
+	if err != nil {
+		t.Fatalf("expected fallback to qwen_vision to succeed, got %v", err)
+	}
+	if provider != "qwen_vision" {
+		t.Fatalf("expected fallback provider=qwen_vision, got %q", provider)
+	}
+	if outImg == nil || outImg.Bounds().Dx() < 140 {
+		t.Fatalf("unexpected fallback image bounds %v", outImg.Bounds())
+	}
+	if len(paths) != 2 ||
+		paths[0] != "/v1beta/models/gemini-3.5-flash-lite:generateContent" ||
+		paths[1] != "/compatible-mode/v1/chat/completions" {
+		t.Fatalf("unexpected call sequence %v", paths)
+	}
+}
+
+func TestExtractQwenVisionFallsBackToGeminiOnHTTP403Quota(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if strings.Contains(r.URL.Path, "/compatible-mode/v1/chat/completions") {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":"insufficient_quota","message":"The free quota has been exhausted."}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []any{
+				map[string]any{
+					"content": map[string]any{
+						"parts": []any{
+							map[string]string{
+								"text": `{"tattoo_box":[180,300,820,720],"tattoo_parts":[{"label":"motif","box_2d":[200,320,800,700]}],"exclude_boxes":[{"label":"side","box_2d":[0,0,1000,200]}]}`,
+							},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{
+		Provider:         "qwen_vision",
+		DashScopeAPIKey:  "test-dashscope-secret",
+		DashScopeBaseURL: srv.URL,
+		GeminiAPIKey:     "test-gemini-secret",
+		GeminiBaseURL:    srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	outImg, provider, err := client.ExtractTattoo(context.Background(), makeVisionSceneImage(200, 200))
+	if err != nil {
+		t.Fatalf("expected fallback from HTTP 403 qwen_vision to gemini_vision to succeed, got %v", err)
+	}
+	if provider != "gemini_vision" {
+		t.Fatalf("expected fallback provider=gemini_vision, got %q", provider)
+	}
+	if outImg == nil || outImg.Bounds().Dx() < 140 {
+		t.Fatalf("unexpected fallback image bounds %v", outImg.Bounds())
+	}
+	if len(paths) != 2 ||
+		paths[0] != "/compatible-mode/v1/chat/completions" ||
+		paths[1] != "/v1beta/models/gemini-3.5-flash-lite:generateContent" {
+		t.Fatalf("unexpected call sequence %v", paths)
+	}
+}
+
+func TestParseGeminiVisionPayloadWithPolygon(t *testing.T) {
+	raw := "```json\n" + `{
+		"tattoo_box": [150, 200, 850, 800],
+		"tattoo_parts": [{"label": "head", "box_2d": [160, 250, 450, 750]}],
+		"exclude_boxes": [{"label": "shorts", "box_2d": [0, 0, 150, 1000]}],
+		"tattoo_polygon": [[150, 500], [500, 800], [850, 500], [500, 200]]
+	}` + "\n```"
+
+	payload, err := parseGeminiVisionPayload(raw)
+	if err != nil {
+		t.Fatalf("parseGeminiVisionPayload failed: %v", err)
+	}
+	poly := toNormPolygon(payload.TattooPolygon)
+	if len(poly) != 4 {
+		t.Fatalf("expected 4 polygon points, got %d", len(poly))
+	}
+	if poly[0].Y != 0.15 || poly[0].X != 0.50 {
+		t.Fatalf("unexpected first polygon vertex: %+v", poly[0])
+	}
+	if poly[1].Y != 0.50 || poly[1].X != 0.80 {
+		t.Fatalf("unexpected second polygon vertex: %+v", poly[1])
+	}
+
+	// Normalized 0..1 float input should also pass without /1000 scaling.
+	normPoly := toNormPolygon([][]float64{{0.2, 0.5}, {0.8, 0.8}, {0.8, 0.2}})
+	if len(normPoly) != 3 || normPoly[0].Y != 0.2 || normPoly[0].X != 0.5 {
+		t.Fatalf("unexpected already-normalized polygon: %+v", normPoly)
+	}
+}

@@ -45,6 +45,7 @@ export function useCapture(): UseCaptureResult {
 
       const result = await ImagePicker.launchCameraAsync({
         mediaTypes: ['images'],
+        allowsEditing: true,
         quality: 0.92,
         exif: true,
       });
@@ -82,6 +83,7 @@ export function useCapture(): UseCaptureResult {
 
         const result = await ImagePicker.launchImageLibraryAsync({
           mediaTypes: ['images'],
+          allowsEditing: true,
           quality: 0.92,
           exif: true,
         });

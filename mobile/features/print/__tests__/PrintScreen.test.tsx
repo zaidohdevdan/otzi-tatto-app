@@ -25,7 +25,7 @@ const SAMPLE_STENCIL: StencilResult = {
   widthPx: 384,
   heightPx: 512,
   processingMs: 150,
-  algorithm: 'otsu',
+  algorithm: 'studio_line',
 };
 
 describe('PrintScreen', () => {

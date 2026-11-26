@@ -5,8 +5,13 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#070607"
+    },
     "userInterfaceStyle": "dark",
-    "backgroundColor": "#09090b",
+    "backgroundColor": "#070607",
     "ios": {
       "supportsTablet": false,
       "infoPlist": {
@@ -17,9 +22,9 @@
       }
     },
     "android": {
-      "backgroundColor": "#09090b",
+      "backgroundColor": "#070607",
       "adaptiveIcon": {
-        "backgroundColor": "#09090b",
+        "backgroundColor": "#f7f6f2",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"

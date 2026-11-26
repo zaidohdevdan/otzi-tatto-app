@@ -10,8 +10,8 @@ export interface TextProps extends RNTextProps {
 }
 
 const VARIANT_CLASSES: Record<TextVariant, string> = {
-  display: 'font-display text-4xl uppercase tracking-wider text-white',
-  title: 'font-sans-bold text-xl text-white',
+  display: 'font-display text-4xl uppercase tracking-[2px] text-[#faf7f2]',
+  title: 'font-sans-bold text-xl tracking-tight text-[#faf7f2]',
   body: 'font-sans text-base text-zinc-100',
   muted: 'font-sans text-sm text-zinc-400',
   caption: 'font-sans-medium text-xs text-zinc-400',

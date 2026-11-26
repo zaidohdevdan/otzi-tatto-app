@@ -1,0 +1,47 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-otzi}
+      POSTGRES_USER: ${POSTGRES_USER:-otzi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-otzi_dev_change_me}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - otzi_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-otzi} -d ${POSTGRES_DB:-otzi}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      network: host
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgres://${POSTGRES_USER:-otzi}:${POSTGRES_PASSWORD:-otzi_dev_change_me}@postgres:5432/${POSTGRES_DB:-otzi}?sslmode=disable
+      OTZI_JWT_SECRET: ${OTZI_JWT_SECRET:-}
+      OTZI_GEMINI_API_KEY: ${OTZI_GEMINI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OTZI_GEMINI_VISION_MODEL: ${OTZI_GEMINI_VISION_MODEL:-gemini-3.5-flash-lite}
+      OTZI_DASHSCOPE_API_KEY: ${OTZI_DASHSCOPE_API_KEY:-}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      OTZI_BILLING_MODE: ${OTZI_BILLING_MODE:-}
+      OTZI_REVENUECAT_WEBHOOK_AUTH: ${OTZI_REVENUECAT_WEBHOOK_AUTH:-}
+      OTZI_REVENUECAT_API_KEY: ${OTZI_REVENUECAT_API_KEY:-}
+      OTZI_REVENUECAT_PLUS_ENTITLEMENT: ${OTZI_REVENUECAT_PLUS_ENTITLEMENT:-plus}
+      OTZI_REVENUECAT_PRO_ENTITLEMENT: ${OTZI_REVENUECAT_PRO_ENTITLEMENT:-pro}
+
+volumes:
+  otzi_pgdata:

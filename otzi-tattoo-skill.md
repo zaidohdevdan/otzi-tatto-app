@@ -104,17 +104,23 @@ Tom direto, profissional e confiante.
 
 ### Finalizadas (`mobile/`)
 - [x] **Inicialização do app mobile:** Expo + TypeScript strict, NativeWind (`global.css`, `tailwind.config.js`), carregamento das fontes `Bebas Neue` e `Inter` em `mobile/App.tsx`.
-- [x] **Design System / UI (`mobile/components/ui/`):** componentes `Badge`, `Button`, `Card` e `Text` seguindo paleta dark (`bg-zinc-950` / `bg-zinc-900`) e CTA laranja (`bg-orange-600`).
-- [x] **Feature Capture (`mobile/features/capture/`):** `HomeScreen.tsx` e `useCapture.ts` com captura via câmera e galeria (`expo-image-picker`) e selo "Sem IA: 100% fiel ao seu traço original".
-- [x] **Feature Preview (`mobile/features/preview/`):** `PreviewScreen.tsx` com decalque em fundo branco puro, slider de limiar, inversão de cores, seleção de largura (`58 mm` / `80 mm`), ações "Refazer" e "Imprimir", além de download na galeria e compartilhamento (`mobile/lib/stencilExport.ts`).
-- [x] **Cliente da API de Stencil (`mobile/lib/stencilApi.ts`):** validação de limite de 10 MB, envio `multipart/form-data` para `/api/v1/stencil`, reprocessamento de parâmetros e fallback local em modo dev.
-- [x] **Feature Print (`mobile/features/print/`):** `PrintScreen.tsx` e `printAdapter.ts` com solicitação de permissões Bluetooth Android 12+ (`BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT`), listagem de impressoras pareadas, memória da última impressora usada, envio ESC/POS e tratamento de erros com ação de repetir.
-- [x] **Qualidade e testes automatizados (`mobile/`):** `npm run check` passando (`expo lint`, `prettier --check`, `tsc --noEmit` e Jest com 6 suítes / 22 testes em `HomeScreen.test.tsx`, `PreviewScreen.test.tsx`, `PrintScreen.test.tsx`, `printAdapter.test.ts`, `stencilApi.test.ts` e `stencilExport.test.ts`).
+- [x] **Design System / UI (`mobile/components/ui/`):** componentes `Badge` (incluindo variantes `success`/`warning`/`error`), `Button`, `Card` e `Text` seguindo paleta dark (`bg-zinc-950` / `bg-zinc-900`) e CTA laranja (`bg-orange-600`).
+- [x] **Feature Capture (`mobile/features/capture/`):** `HomeScreen.tsx` e `useCapture.ts` com captura via câmera e galeria (`expo-image-picker` com recorte/enquadramento imediato) e selo "Sem IA: 100% fiel ao seu traço original".
+- [x] **Feature Preview (`mobile/features/preview/`):** `PreviewScreen.tsx` com decalque em fundo branco puro, 3 modos clássicos (`Traço`, `Sombreado`, `Contorno`) + 3 níveis Pro (`Nível 1 · Linha`, `Nível 2 · Sombra` 3/4 zonas, `Nível 3 · Realismo`), seleção de papel (`Térmico` padrão / `Stencil` hectográfico), espelhar, girar, remover fundo, recorte, largura/tamanho físico em `cm`, indicador colorido de cobertura de tinta (`Ótimo` / `Médio` / `Pesado`), "Refazer", "Imprimir", download na galeria e compartilhamento (`mobile/lib/stencilExport.ts`).
+- [x] **Cliente da API de Stencil (`mobile/lib/stencilApi.ts`):** validação de limite de 10 MB, envio `multipart/form-data` para `/api/v1/stencil` (`expo-file-system` `File`), reprocessamento JSON em `/api/v1/stencil/{jobId}/reprocess` e leitura de headers (`X-Stencil-Algorithm`, `X-Stencil-Source`, `X-Stencil-Ink-Pct`, `X-Stencil-Height-Px`).
+- [x] **Feature Print (`mobile/features/print/`):** `PrintScreen.tsx` (com dimensão física em `cm` no cabeçalho) e `printAdapter.ts` com solicitação de permissões Bluetooth Android 12+ (`BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT`), listagem de impressoras pareadas, memória da última impressora usada, envio ESC/POS e tratamento de erros com ação de repetir.
+- [x] **Qualidade e testes automatizados (`mobile/`):** `npm run check` passando (`expo lint`, `prettier --check`, `tsc --noEmit` e Jest cobrindo `HomeScreen`, `PreviewScreen`, `PrintScreen`, `printAdapter`, `stencilApi`, `stencilExport` e `stencilMetrics`).
+
+### Finalizadas (Backend Go e Golden Set)
+- [x] **Stencil Engine (`internal/stencil/`):** pipeline 100% determinístico em Go puro com correção de orientação EXIF (`exif.go`), redução por área sem aliasing + auto-recorte de barras de screenshot + classificação automática de fonte (`paper`/`flash`/`photo`) + `BilateralGray` + `CLAHE`/`StretchPercentileGray` em resolução de trabalho `2×` (`prep.go`, `engine.go`), modos clássicos + remoção estrita de fundo externo (`filters.go`, `pipeline.go`), **Nível 1 · Linha** por Structure Tensor + FDoG + afinamento Zhang-Suen + espessura uniforme (`flow.go`), **Nível 2 · Sombra** com posterização Multi-Otsu, isocontornos tracejados e hachura + `HollowSolidMasses` (`shadow.go`), e **Nível 3 · Realismo** com matriz Blue-Noise 32×32 Void-and-Cluster, pontilhado agrupado `2×2 px` e teto de cobertura (`realism.go`).
+- [x] **Job Store (`internal/store/job_store.go`):** cache em memória com TTL, limite de capacidade e orçamento de memória em bytes (512 MB com descarte FIFO) e cancelamento cooperativo por `context.Context`.
+- [x] **API HTTP (`internal/http/handler.go`, `cmd/api/main.go`):** endpoints `GET /health`, `POST /api/v1/stencil` (limite de 10 MB, timeout e CORS) e `POST /api/v1/stencil/{jobId}/reprocess` expondo `mode`, `paper`, `mirror`, `shadow_levels`, `rotate_deg`, `remove_bg`, `scale_pct`, `stroke_width` e `crop`.
+- [x] **Testes, Benchmark e Golden Set Real:** `go test ./internal/...` cobrindo `internal/stencil`, `internal/store` e `internal/http`, incluindo golden set real (`tiger_photo.jpg` e `skull_flash.png` em `internal/stencil/testdata/`) com métricas determinísticas de IoU, F1 tolerante, cobertura de tinta, raio sólido máximo (`HollowSolidMasses`) e retenção mínima de traços com `RemoveBg`.
 
 ### Pendentes
-- [ ] **Backend Go:** implementar `/cmd/api`, `/internal/stencil`, `/internal/http`, `/internal/store` e conjunto de regressão em `/internal/stencil/testdata`.
+- [ ] **Expandir conjunto de regressão (`internal/stencil/testdata`):** ampliar das imagens atuais (`tiger_photo.jpg`, `skull_flash.png`) para 20–30 fotos variadas (lápis claro, papel amassado, lettering, pouca luz).
 - [ ] **Impressora térmica física:** instalar/vincular `react-native-bluetooth-escpos-printer` no Development Build e validar impressão real em 58 mm / 80 mm.
-- [ ] **Benchmark de latência:** validar foto → preview em ≤ ~2 s ponta a ponta em aparelho intermediário.
+- [ ] **Validação em aparelho intermediário:** confirmar foto → preview em ≤ ~2 s ponta a ponta em rede local sem throttling de túnel.
 
 ---
 

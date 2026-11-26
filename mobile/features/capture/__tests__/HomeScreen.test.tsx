@@ -20,16 +20,22 @@ describe('HomeScreen', () => {
     jest.clearAllMocks();
   });
 
-  it('renders brand, non-AI badge, tagline and both capture CTAs', async () => {
+  it('renders intimate atelier brand, tagline, 6-style line and both capture CTAs', async () => {
     await render(<HomeScreen onImageCaptured={jest.fn()} />);
 
     expect(screen.getByText('ÖTZI TATTOO')).toBeTruthy();
+    expect(screen.getByText('ATELIÊ PARTICULAR')).toBeTruthy();
     expect(
-      screen.getByText('Do celular para a pele. Sem Photoshop.')
+      screen.getByText(
+        'Da sua referência ao decalque perfeito, no ritmo do seu traço.'
+      )
     ).toBeTruthy();
     expect(
-      screen.getByText('Sem IA: 100% fiel ao seu traço original')
+      screen.getByText(
+        'Realismo P&B · Colorido · Pontilhado · Lineart · Blackwork · Dotwork'
+      )
     ).toBeTruthy();
+    expect(screen.getByLabelText('Emblema Ötzi Tattoo')).toBeTruthy();
     expect(screen.getByText('Tirar foto da arte')).toBeTruthy();
     expect(screen.getByText('Escolher da galeria')).toBeTruthy();
   });
@@ -82,5 +88,42 @@ describe('HomeScreen', () => {
         )
       ).toBeTruthy();
     });
+  });
+
+  it('renders interactive SaaS tier pill when onOpenPaywall is provided', async () => {
+    const onOpenPaywall = jest.fn();
+    await render(
+      <HomeScreen
+        planTier="demo"
+        onOpenPaywall={onOpenPaywall}
+        onImageCaptured={jest.fn()}
+      />
+    );
+
+    const pill = screen.getByLabelText('Plano atual demo, abrir planos');
+    expect(pill).toBeTruthy();
+    await fireEvent.press(pill);
+    expect(onOpenPaywall).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders account pill when onOpenAuth is provided', async () => {
+    const onOpenAuth = jest.fn();
+    const view = await render(
+      <HomeScreen onOpenAuth={onOpenAuth} onImageCaptured={jest.fn()} />
+    );
+
+    const guestBtn = screen.getByLabelText('Entrar ou criar conta');
+    expect(guestBtn).toBeTruthy();
+    await fireEvent.press(guestBtn);
+    expect(onOpenAuth).toHaveBeenCalledTimes(1);
+
+    await view.rerender(
+      <HomeScreen
+        user={{ id: 'usr_1', name: 'Marina Ink', email: 'marina@ink.com' }}
+        onOpenAuth={onOpenAuth}
+        onImageCaptured={jest.fn()}
+      />
+    );
+    expect(screen.getByText('Marina')).toBeTruthy();
   });
 });

@@ -37,3 +37,4 @@ yarn-error.*
 *.exe
 *.test
 coverage.out
+/data/
