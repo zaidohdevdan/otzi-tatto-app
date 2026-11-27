@@ -20,21 +20,27 @@ func NewPlanRepository(sqlDB *sql.DB) *PlanRepository {
 }
 
 func (r *PlanRepository) Get(ctx context.Context, key, todayUTC string) (plan.Record, error) {
+	monthUTC := todayUTC
+	if len(todayUTC) >= 7 {
+		monthUTC = todayUTC[:7]
+	}
 	rec := plan.Record{
-		Tier:     plan.TierDemo,
-		UsageDay: todayUTC,
-		Provider: "manual",
-		Status:   "active",
+		Tier:       plan.TierDemo,
+		UsageDay:   todayUTC,
+		UsageMonth: monthUTC,
+		Provider:   "manual",
+		Status:     "active",
 	}
 
 	var tierRaw, provider, status, extCust, extProd, lastEvt string
 	var expiresAt sql.NullTime
+	var lifetimeUsed int
 	err := r.db.QueryRowContext(
 		ctx,
-		`SELECT tier, provider, status, external_customer_id, external_product_id, expires_at, last_event_id
+		`SELECT tier, provider, status, external_customer_id, external_product_id, expires_at, last_event_id, ai_used_lifetime
 		 FROM subscriptions WHERE subject_key = $1 LIMIT 1;`,
 		key,
-	).Scan(&tierRaw, &provider, &status, &extCust, &extProd, &expiresAt, &lastEvt)
+	).Scan(&tierRaw, &provider, &status, &extCust, &extProd, &expiresAt, &lastEvt, &lifetimeUsed)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return plan.Record{}, fmt.Errorf("query subscription tier: %w", err)
 	}
@@ -51,23 +57,36 @@ func (r *PlanRepository) Get(ctx context.Context, key, todayUTC string) (plan.Re
 		rec.ExternalCustomerID = extCust
 		rec.ExternalProductID = extProd
 		rec.LastEventID = lastEvt
+		rec.AIUsedLifetime = lifetimeUsed
 		if expiresAt.Valid {
 			t := expiresAt.Time.UTC()
 			rec.ExpiresAt = &t
 		}
 	}
 
-	var used int
+	var usedDay int
 	err = r.db.QueryRowContext(
 		ctx,
 		`SELECT used_count FROM daily_ai_usage WHERE subject_key = $1 AND usage_day = $2::date LIMIT 1;`,
 		key,
 		todayUTC,
-	).Scan(&used)
+	).Scan(&usedDay)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return plan.Record{}, fmt.Errorf("query daily ai usage: %w", err)
 	}
-	rec.AIUsedDay = used
+	rec.AIUsedDay = usedDay
+
+	var usedMonth int
+	err = r.db.QueryRowContext(
+		ctx,
+		`SELECT used_count FROM monthly_ai_usage WHERE subject_key = $1 AND usage_month = $2 LIMIT 1;`,
+		key,
+		monthUTC,
+	).Scan(&usedMonth)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return plan.Record{}, fmt.Errorf("query monthly ai usage: %w", err)
+	}
+	rec.AIUsedMonth = usedMonth
 	return rec, nil
 }
 
@@ -140,26 +159,116 @@ func (r *PlanRepository) RecordBillingEvent(ctx context.Context, evt plan.Billin
 	return affected == 0, nil
 }
 
-func (r *PlanRepository) ConsumeAIQuota(ctx context.Context, key, todayUTC string, dailyLimit int) (int, bool, error) {
-	if dailyLimit <= 0 {
-		return 0, false, nil
+func (r *PlanRepository) ConsumeAIQuota(ctx context.Context, key, todayUTC, monthUTC string, limit plan.QuotaLimit) (int, int, string, bool, error) {
+	if limit.PeriodLimit <= 0 {
+		return 0, 0, plan.QuotaExhaustedLifetime, false, nil
 	}
 
-	const atomicConsumeSQL = `
+	if limit.IsLifetime {
+		const atomicLifetimeSQL = `
+			INSERT INTO subscriptions (subject_key, tier, ai_used_lifetime, updated_at)
+			VALUES ($1, 'demo', 1, NOW())
+			ON CONFLICT (subject_key) DO UPDATE
+			SET ai_used_lifetime = subscriptions.ai_used_lifetime + 1,
+			    updated_at = NOW()
+			WHERE subscriptions.ai_used_lifetime < $2
+			RETURNING ai_used_lifetime;`
+
+		var usedLifetime int
+		err := r.db.QueryRowContext(ctx, atomicLifetimeSQL, key, limit.PeriodLimit).Scan(&usedLifetime)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return limit.PeriodLimit, limit.PeriodLimit, plan.QuotaExhaustedLifetime, false, nil
+			}
+			return 0, 0, "", false, fmt.Errorf("consume lifetime ai quota: %w", err)
+		}
+		return usedLifetime, usedLifetime, "", true, nil
+	}
+
+	if limit.DailyLimit <= 0 {
+		return 0, 0, plan.QuotaExhaustedDaily, false, nil
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, "", false, fmt.Errorf("begin quota tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	const atomicMonthlySQL = `
+		INSERT INTO monthly_ai_usage (subject_key, usage_month, used_count)
+		VALUES ($1, $2, 1)
+		ON CONFLICT (subject_key, usage_month) DO UPDATE
+		SET used_count = monthly_ai_usage.used_count + 1
+		WHERE monthly_ai_usage.used_count < $3
+		RETURNING used_count;`
+	var usedMonth int
+	if err := tx.QueryRowContext(ctx, atomicMonthlySQL, key, monthUTC, limit.PeriodLimit).Scan(&usedMonth); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, limit.PeriodLimit, plan.QuotaExhaustedMonthly, false, nil
+		}
+		return 0, 0, "", false, fmt.Errorf("consume monthly ai quota: %w", err)
+	}
+
+	const atomicDailySQL = `
 		INSERT INTO daily_ai_usage (subject_key, usage_day, used_count)
 		VALUES ($1, $2::date, 1)
 		ON CONFLICT (subject_key, usage_day) DO UPDATE
 		SET used_count = daily_ai_usage.used_count + 1
 		WHERE daily_ai_usage.used_count < $3
 		RETURNING used_count;`
-
-	var used int
-	err := r.db.QueryRowContext(ctx, atomicConsumeSQL, key, todayUTC, dailyLimit).Scan(&used)
-	if err != nil {
+	var usedDay int
+	if err := tx.QueryRowContext(ctx, atomicDailySQL, key, todayUTC, limit.DailyLimit).Scan(&usedDay); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return dailyLimit, false, nil
+			return limit.DailyLimit, usedMonth - 1, plan.QuotaExhaustedDaily, false, nil
 		}
-		return 0, false, fmt.Errorf("consume daily ai quota: %w", err)
+		return 0, 0, "", false, fmt.Errorf("consume daily ai quota: %w", err)
 	}
-	return used, true, nil
+
+	if err := tx.Commit(); err != nil {
+		return 0, 0, "", false, fmt.Errorf("commit quota tx: %w", err)
+	}
+	return usedDay, usedMonth, "", true, nil
+}
+
+func (r *PlanRepository) RefundAIQuota(ctx context.Context, key, todayUTC, monthUTC string, isLifetime bool) error {
+	if isLifetime {
+		_, err := r.db.ExecContext(
+			ctx,
+			`UPDATE subscriptions
+			 SET ai_used_lifetime = GREATEST(0, ai_used_lifetime - 1),
+			     updated_at = NOW()
+			 WHERE subject_key = $1;`,
+			key,
+		)
+		return err
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE monthly_ai_usage
+		 SET used_count = GREATEST(0, used_count - 1)
+		 WHERE subject_key = $1 AND usage_month = $2;`,
+		key,
+		monthUTC,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE daily_ai_usage
+		 SET used_count = GREATEST(0, used_count - 1)
+		 WHERE subject_key = $1 AND usage_day = $2::date;`,
+		key,
+		todayUTC,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

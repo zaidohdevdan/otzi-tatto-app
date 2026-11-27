@@ -1,10 +1,10 @@
-import { PrinterWidthMm } from './types';
-
-// Thermal ESC/POS printers run at 203 dpi (~8 dots/mm = 80 dots/cm).
+// Standard stencil export resolution: 576 px width (~80 dots/cm -> 7.2 cm reference).
 export const DOTS_PER_CM = 80;
+export const STANDARD_STENCIL_WIDTH_CM = 7.2;
+export const DEFAULT_STENCIL_WIDTH_PX = 576;
 
-export function maxPrintableWidthCm(printerWidthMm: PrinterWidthMm): number {
-  return printerWidthMm === 80 ? 7.2 : 4.8;
+export function maxStencilWidthCm(): number {
+  return STANDARD_STENCIL_WIDTH_CM;
 }
 
 export function computePhysicalSizeCm(
@@ -26,10 +26,12 @@ export function formatSizeCm(widthCm: number, heightCm: number): string {
   return `${formatCm(widthCm)} × ${formatCm(heightCm)} cm`;
 }
 
-export function getPhysicalWidthPresetsCm(
-  printerWidthMm: PrinterWidthMm
-): { widthCm: number; label: string; scalePct: number }[] {
-  const maxCm = maxPrintableWidthCm(printerWidthMm);
+export function getPhysicalWidthPresetsCm(): {
+  widthCm: number;
+  label: string;
+  scalePct: number;
+}[] {
+  const maxCm = STANDARD_STENCIL_WIDTH_CM;
   return ([100, 85, 70, 50] as const).map((scalePct) => {
     const widthCm = Number(((maxCm * scalePct) / 100).toFixed(1));
     return {
@@ -40,11 +42,8 @@ export function getPhysicalWidthPresetsCm(
   });
 }
 
-export function widthCmToScalePct(
-  targetCm: number,
-  printerWidthMm: PrinterWidthMm
-): number {
-  const maxCm = maxPrintableWidthCm(printerWidthMm);
+export function widthCmToScalePct(targetCm: number): number {
+  const maxCm = STANDARD_STENCIL_WIDTH_CM;
   return Math.min(100, Math.max(25, Math.round((targetCm / maxCm) * 100)));
 }
 

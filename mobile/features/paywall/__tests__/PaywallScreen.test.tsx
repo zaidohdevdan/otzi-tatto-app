@@ -11,7 +11,7 @@ describe('PaywallScreen', () => {
     await render(
       <PaywallScreen
         plan={DEFAULT_DEMO_PLAN}
-        reason="Assine o plano Plus ou Pro para salvar e imprimir sem marca d'água."
+        reason="Assine o plano Plus ou Pro para baixar e compartilhar sem marca d'água."
         onSelectTier={onSelectTier}
         onClose={onClose}
       />
@@ -27,7 +27,7 @@ describe('PaywallScreen', () => {
     expect(screen.getByText('RECOMENDADO')).toBeTruthy();
     expect(
       screen.getByText(
-        "Assine o plano Plus ou Pro para salvar e imprimir sem marca d'água."
+        "Assine o plano Plus ou Pro para baixar e compartilhar sem marca d'água."
       )
     ).toBeTruthy();
 

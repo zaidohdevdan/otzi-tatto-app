@@ -23,7 +23,6 @@ import {
   Lock,
   Palette,
   PenTool,
-  Printer,
   RotateCcw,
   RotateCw,
   Share2,
@@ -57,14 +56,13 @@ import {
   formatCm,
   formatSizeCm,
   getPhysicalWidthPresetsCm,
-  maxPrintableWidthCm,
+  maxStencilWidthCm,
   widthCmToScalePct,
 } from '@/lib/stencilMetrics';
 import {
   CropRect,
   EraseStroke,
   PlanTier,
-  PrinterWidthMm,
   RotateDeg,
   StencilMode,
   StencilParams,
@@ -87,7 +85,6 @@ export interface PreviewScreenProps {
   onUseOriginal?: () => void;
   onOpenPaywall?: (reason?: string) => void;
   onRetake: () => void;
-  onPrint: () => void;
 }
 
 interface StudioStyleOption {
@@ -215,7 +212,6 @@ export function PreviewScreen({
   onUseOriginal,
   onOpenPaywall,
   onRetake,
-  onPrint,
 }: PreviewScreenProps) {
   const isDemo = planTier === 'demo' || Boolean(stencil?.locked);
   const [activeTab, setActiveTab] = useState<'refine' | 'adjust'>('refine');
@@ -263,10 +259,7 @@ export function PreviewScreen({
     [canvasSize.width, canvasSize.height, stencil]
   );
 
-  const normalizedTipRadius = tipMmToNormalizedRadius(
-    eraserTipMm,
-    params.printerWidthMm
-  );
+  const normalizedTipRadius = tipMmToNormalizedRadius(eraserTipMm);
   const tipScreenRadiusPx = normalizedRadiusToScreenPx(
     normalizedTipRadius,
     imageRect
@@ -289,9 +282,8 @@ export function PreviewScreen({
     activeStyle.showsInkWarning && stencil?.inkCoveragePct !== undefined
       ? classifyInkCoverage(stencil.inkCoveragePct)
       : null;
-  const widthPresetsCm = getPhysicalWidthPresetsCm(params.printerWidthMm);
-  const currentWidthCm =
-    (maxPrintableWidthCm(params.printerWidthMm) * currentScale) / 100;
+  const widthPresetsCm = getPhysicalWidthPresetsCm();
+  const currentWidthCm = (maxStencilWidthCm() * currentScale) / 100;
 
   const toggleInvert = () => {
     onChangeParams({ ...params, invert: !params.invert });
@@ -321,10 +313,7 @@ export function PreviewScreen({
   };
 
   const stepWidthCm = (deltaCm: number) => {
-    const nextPct = widthCmToScalePct(
-      currentWidthCm + deltaCm,
-      params.printerWidthMm
-    );
+    const nextPct = widthCmToScalePct(currentWidthCm + deltaCm);
     setScalePct(nextPct);
   };
 
@@ -337,12 +326,6 @@ export function PreviewScreen({
   const setCrop = (crop: CropRect | null) => {
     if (!cropsMatch(params.crop, crop)) {
       onChangeParams({ ...params, crop });
-    }
-  };
-
-  const setPrinterWidth = (printerWidthMm: PrinterWidthMm) => {
-    if (params.printerWidthMm !== printerWidthMm) {
-      onChangeParams({ ...params, printerWidthMm });
     }
   };
 
@@ -470,7 +453,7 @@ export function PreviewScreen({
     if (!stencil) return;
     if (isDemo) {
       onOpenPaywall?.(
-        "Assine o plano Plus ou Pro para salvar e imprimir sem marca d'água."
+        "Assine o plano Plus ou Pro para compartilhar sem marca d'água."
       );
       return;
     }
@@ -495,7 +478,7 @@ export function PreviewScreen({
     if (!stencil) return;
     if (isDemo) {
       onOpenPaywall?.(
-        "Assine o plano Plus ou Pro para salvar e imprimir sem marca d'água."
+        "Assine o plano Plus ou Pro para salvar na galeria sem marca d'água."
       );
       return;
     }
@@ -523,16 +506,6 @@ export function PreviewScreen({
     } finally {
       setExporting(null);
     }
-  };
-
-  const handlePrint = () => {
-    if (isDemo) {
-      onOpenPaywall?.(
-        "Assine o plano Plus ou Pro para salvar e imprimir sem marca d'água."
-      );
-      return;
-    }
-    onPrint();
   };
 
   const displayError =
@@ -585,36 +558,18 @@ export function PreviewScreen({
           ) : null}
         </View>
 
-        {/* Paper width selector */}
-        <View className="flex-row rounded-xl border border-zinc-800/90 bg-[#101015] p-1">
-          {([58, 80] as const).map((mm) => {
-            const active = params.printerWidthMm === mm;
-            return (
-              <Pressable
-                key={mm}
-                accessibilityRole="button"
-                accessibilityLabel={`Largura ${mm} milímetros`}
-                accessibilityState={{ selected: active }}
-                onPress={() => setPrinterWidth(mm)}
-                className={cn(
-                  'min-h-[34px] justify-center rounded-lg border px-2.5 active:opacity-80',
-                  active
-                    ? 'border-orange-500/40 bg-[#18181f]'
-                    : 'border-transparent bg-transparent'
-                )}
-              >
-                <Text
-                  className={cn(
-                    'font-sans-semibold text-xs',
-                    active ? 'text-[#faf7f2]' : 'text-zinc-400'
-                  )}
-                >
-                  {mm}mm
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
+        {/* Header action: Refazer */}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Refazer foto da arte"
+          onPress={onRetake}
+          className="min-h-[36px] flex-row items-center gap-1.5 rounded-xl border border-zinc-800/90 bg-[#101015] px-3 py-1.5 active:opacity-80"
+        >
+          <RotateCcw size={14} color="#e4e4e7" />
+          <Text className="font-sans-semibold text-xs text-zinc-200">
+            Refazer
+          </Text>
+        </Pressable>
       </View>
 
       {/* Hero White Studio Lightbox Canvas */}
@@ -1424,7 +1379,7 @@ export function PreviewScreen({
         )}
       </View>
 
-      {/* Secondary Export Actions: Compartilhar & Baixar */}
+      {/* Primary Export Actions: Compartilhar & Baixar */}
       <View className="mt-2.5 flex-row gap-3">
         <View className="flex-1">
           <Button
@@ -1437,38 +1392,15 @@ export function PreviewScreen({
             accessibilityLabel="Compartilhar imagem refinada"
           />
         </View>
-        <View className="flex-1">
+        <View className="flex-[1.2]">
           <Button
             label="Baixar"
-            variant="secondary"
+            variant="primary"
             loading={exporting === 'download'}
             disabled={loading || !stencil || exporting !== null}
             onPress={handleDownload}
             icon={<Download size={18} color="#ffffff" />}
             accessibilityLabel="Baixar imagem na galeria"
-          />
-        </View>
-      </View>
-
-      {/* Primary Bottom Actions: Refazer (outline) & Imprimir (primary orange) */}
-      <View className="mt-2.5 flex-row gap-3">
-        <View className="flex-1">
-          <Button
-            label="Refazer"
-            variant="outline"
-            onPress={onRetake}
-            icon={<RotateCcw size={18} color="#ffffff" />}
-            accessibilityLabel="Refazer foto da arte"
-          />
-        </View>
-        <View className="flex-[1.4]">
-          <Button
-            label="Imprimir"
-            variant="primary"
-            disabled={loading || !stencil}
-            onPress={handlePrint}
-            icon={<Printer size={18} color="#ffffff" />}
-            accessibilityLabel="Imprimir decalque na impressora térmica"
           />
         </View>
       </View>

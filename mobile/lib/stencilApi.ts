@@ -59,7 +59,6 @@ function buildPlanCatalog(): PlanEntitlements[] {
       watermark: true,
       imageLocked: true,
       allowExport: false,
-      allowPrint: false,
       allowAllStyles: false,
       allowHdExtract: false,
       dailyAiQuota: 3,
@@ -71,7 +70,6 @@ function buildPlanCatalog(): PlanEntitlements[] {
       watermark: false,
       imageLocked: false,
       allowExport: true,
-      allowPrint: true,
       allowAllStyles: true,
       allowHdExtract: false,
       dailyAiQuota: 100,
@@ -83,7 +81,6 @@ function buildPlanCatalog(): PlanEntitlements[] {
       watermark: false,
       imageLocked: false,
       allowExport: true,
-      allowPrint: true,
       allowAllStyles: true,
       allowHdExtract: true,
       dailyAiQuota: 500,
@@ -158,10 +155,6 @@ function parsePlanStatusPayload(raw: unknown): PlanStatus {
               typeof r.allow_export === 'boolean'
                 ? r.allow_export
                 : fb.allowExport,
-            allowPrint:
-              typeof r.allow_print === 'boolean'
-                ? r.allow_print
-                : fb.allowPrint,
             allowAllStyles:
               typeof r.allow_all_styles === 'boolean'
                 ? r.allow_all_styles
@@ -200,10 +193,6 @@ function parsePlanStatusPayload(raw: unknown): PlanStatus {
         typeof entRaw.allow_export === 'boolean'
           ? entRaw.allow_export
           : fallbackEnt.allowExport,
-      allowPrint:
-        typeof entRaw.allow_print === 'boolean'
-          ? entRaw.allow_print
-          : fallbackEnt.allowPrint,
       allowAllStyles:
         typeof entRaw.allow_all_styles === 'boolean'
           ? entRaw.allow_all_styles
@@ -283,7 +272,6 @@ function buildJsonParamsBody(params: StencilParams): string {
   return JSON.stringify({
     threshold: params.threshold,
     invert: params.invert,
-    width_mm: params.printerWidthMm,
     ...(params.mode !== undefined ? { mode: params.mode } : {}),
     ...(params.rotateDeg !== undefined ? { rotate_deg: params.rotateDeg } : {}),
     ...(params.removeBg !== undefined ? { remove_bg: params.removeBg } : {}),
@@ -303,7 +291,6 @@ async function parseStencilResponse(
   response: Response,
   fallbackJobId: string,
   image: CapturedImage,
-  params: StencilParams,
   startedAt: number
 ): Promise<StencilResult> {
   const jobId = response.headers?.get('X-Stencil-Job-Id') ?? fallbackJobId;
@@ -332,7 +319,9 @@ async function parseStencilResponse(
 
   const blob = await response.blob();
   const previewUri = await blobToDataUri(blob);
-  const widthPx = params.printerWidthMm === 80 ? 576 : 384;
+  const widthHeader = Number(response.headers?.get('X-Stencil-Width-Px'));
+  const widthPx =
+    Number.isFinite(widthHeader) && widthHeader > 0 ? widthHeader : 576;
   const heightHeader = Number(response.headers?.get('X-Stencil-Height-Px'));
   const heightPx =
     Number.isFinite(heightHeader) && heightHeader > 0
@@ -403,7 +392,6 @@ export async function generateStencil(
   }
   formData.append('threshold', String(params.threshold));
   formData.append('invert', String(params.invert));
-  formData.append('width_mm', String(params.printerWidthMm));
   if (params.mode) formData.append('mode', params.mode);
   if (params.rotateDeg !== undefined)
     formData.append('rotate_deg', String(params.rotateDeg));
@@ -444,7 +432,6 @@ export async function generateStencil(
       response,
       fallbackJobId,
       image,
-      params,
       startedAt
     );
   } catch (error: unknown) {
@@ -500,13 +487,7 @@ export async function reprocessStencil(
       );
     }
 
-    return await parseStencilResponse(
-      response,
-      jobId,
-      image,
-      params,
-      startedAt
-    );
+    return await parseStencilResponse(response, jobId, image, startedAt);
   } catch (error: unknown) {
     if (error instanceof StencilApiError) {
       throw error;
@@ -554,13 +535,7 @@ export async function extractTattooWithAI(
       );
     }
 
-    return await parseStencilResponse(
-      response,
-      jobId,
-      image,
-      params,
-      startedAt
-    );
+    return await parseStencilResponse(response, jobId, image, startedAt);
   } catch (error: unknown) {
     if (error instanceof StencilApiError) {
       throw error;

@@ -27,7 +27,6 @@ const SAMPLE_IMAGE: CapturedImage = {
 const SAMPLE_PARAMS: StencilParams = {
   threshold: 5,
   invert: false,
-  printerWidthMm: 58,
 };
 
 describe('stencilApi', () => {
@@ -97,8 +96,8 @@ describe('stencilApi', () => {
         expect(result.tier).toBe('demo');
         expect(result.locked).toBe(true);
         expect(result.hdExtracted).toBe(true);
-        expect(result.widthPx).toBe(384);
-        expect(result.heightPx).toBe(512);
+        expect(result.widthPx).toBe(576);
+        expect(result.heightPx).toBe(768);
         expect(result.previewUri).toBe('data:image/png;base64,AAAA');
       } finally {
         globalThis.FileReader = originalFileReader;
@@ -184,7 +183,6 @@ describe('stencilApi', () => {
         const result = await reprocessStencil('job-123', SAMPLE_IMAGE, {
           threshold: -10,
           invert: true,
-          printerWidthMm: 80,
         });
 
         expect(globalThis.fetch).toHaveBeenCalledWith(
@@ -198,7 +196,6 @@ describe('stencilApi', () => {
             body: JSON.stringify({
               threshold: -10,
               invert: true,
-              width_mm: 80,
             }),
           })
         );
@@ -238,7 +235,6 @@ describe('stencilApi', () => {
         const result = await reprocessStencil('job-123', SAMPLE_IMAGE, {
           threshold: 0,
           invert: false,
-          printerWidthMm: 80,
           mode: 'color_realism',
           mirror: true,
         });
@@ -249,7 +245,6 @@ describe('stencilApi', () => {
             body: JSON.stringify({
               threshold: 0,
               invert: false,
-              width_mm: 80,
               mode: 'color_realism',
               mirror: true,
             }),
@@ -367,7 +362,6 @@ describe('stencilApi', () => {
             body: JSON.stringify({
               threshold: 5,
               invert: false,
-              width_mm: 58,
               erase_strokes: strokes,
             }),
           })
@@ -382,7 +376,6 @@ describe('stencilApi', () => {
             body: JSON.stringify({
               threshold: 5,
               invert: false,
-              width_mm: 58,
             }),
           })
         );
@@ -426,7 +419,6 @@ describe('stencilApi', () => {
         const result = await extractTattooWithAI('job-orig-1', SAMPLE_IMAGE, {
           threshold: 0,
           invert: false,
-          printerWidthMm: 80,
           mode: 'color_realism',
         });
 

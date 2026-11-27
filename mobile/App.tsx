@@ -15,7 +15,6 @@ import { AuthMode, AuthScreen } from '@/features/auth/AuthScreen';
 import { HomeScreen } from '@/features/capture/HomeScreen';
 import { PaywallScreen } from '@/features/paywall/PaywallScreen';
 import { PreviewScreen } from '@/features/preview/PreviewScreen';
-import { PrintScreen } from '@/features/print/PrintScreen';
 import { SplashScreen } from '@/features/splash/SplashScreen';
 import { loadPersistedSession, saveAuthSession } from '@/lib/sessionStorage';
 import {
@@ -53,7 +52,6 @@ LogBox.ignoreLogs(['ImageBackground is deprecated']);
 const DEFAULT_PARAMS: StencilParams = {
   threshold: 0,
   invert: false,
-  printerWidthMm: 80,
   mode: 'studio_line',
   rotateDeg: 0,
   removeBg: false,
@@ -265,7 +263,6 @@ export default function App() {
 
       const shouldReprocessImmediately =
         resolvedNext.invert !== params.invert ||
-        resolvedNext.printerWidthMm !== params.printerWidthMm ||
         resolvedNext.mode !== params.mode ||
         resolvedNext.rotateDeg !== params.rotateDeg ||
         resolvedNext.removeBg !== params.removeBg ||
@@ -703,14 +700,6 @@ export default function App() {
           }}
           onOpenPaywall={openPaywall}
           onRetake={handleRetake}
-          onPrint={() => setRoute('print')}
-        />
-      ) : stencil ? (
-        <PrintScreen
-          stencil={stencil}
-          scalePct={params.scalePct}
-          onBackToPreview={() => setRoute('preview')}
-          onDone={handleRetake}
         />
       ) : (
         <HomeScreen

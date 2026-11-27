@@ -74,7 +74,7 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 		t.Fatalf("expected initial postgres tier demo, got %s", st.Tier)
 	}
 
-	// Verify atomic daily AI quota enforcement under concurrency on Demo (limit=3).
+	// Verify atomic lifetime AI quota enforcement under concurrency on Demo (limit=2).
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	allowedCount := 0
@@ -90,8 +90,8 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if allowedCount != 3 {
-		t.Fatalf("expected strictly 3 concurrent demo AI calls allowed, got %d", allowedCount)
+	if allowedCount != 2 {
+		t.Fatalf("expected strictly 2 concurrent demo AI calls allowed, got %d", allowedCount)
 	}
 
 	up, ok := planStore.SetTier(subjectKey, plan.TierPlus)

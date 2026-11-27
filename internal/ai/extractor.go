@@ -85,9 +85,30 @@ JSON only: {"tattoo_box":[y0,x0,y1,x1],"tattoo_parts":[[y0,x0,y1,x1],...],"exclu
 const tattooBoxVisionPrompt = `Locate ONLY the tattoo ink in [0,1000]. Exclude clothing, background, jewelry, and bare limb outside ink.
 JSON only: {"tattoo_box":{"xmin":0,"ymin":0,"xmax":1000,"ymax":1000}}`
 
-// ExtractOptions controls tier-specific AI extraction quality (e.g. Pro HD studio mode).
+// ExtractTask identifies which AI image operation to execute.
+type ExtractTask string
+
+const (
+	TaskExtractTattoo    ExtractTask = "extract"
+	TaskRemoveBackground ExtractTask = "remove_bg"
+)
+
+const removeBgPrompt = `Isolate ONLY the main tattoo design or illustration foreground onto a pure solid #FFFFFF white background.
+Rules:
+1. Remove 100% of the surrounding photographic background (walls, studio table, clothing, hand, arm/leg skin edges, background objects, UI frames, and ambient shadows).
+2. PRESERVE the foreground tattoo artwork's original shading, contrast, linework, tonal depth, and colors accurately on pure #FFFFFF white.
+3. Do NOT invent or redraw new elements; clean stray smudges and leave crisp edges against #FFFFFF.`
+
+const removeBgPromptHD = `PRO STUDIO BACKGROUND REMOVAL: Precisely separate ONLY the main tattoo artwork / motif from its entire surrounding scene and place it centered on a pure solid #FFFFFF white background.
+Rules:
+1. Erase 100% of background scenery, clothing, jewelry, skin texture/glare outside the artwork, ambient drop shadows, and screenshot/UI overlays.
+2. Preserve micro-details, delicate linework, shading gradients, and true color/gray values of the tattoo design intact against pure #FFFFFF.
+3. Crisp, halo-free foreground edges on pure #FFFFFF paper.`
+
+// ExtractOptions controls tier-specific AI extraction quality and operation mode.
 type ExtractOptions struct {
-	HD bool
+	HD   bool
+	Task ExtractTask
 }
 
 // TattooExtractor isolates a tattoo artwork from skin/photo clutter onto a clean background.
@@ -419,7 +440,7 @@ func (c *Client) ExtractTattooWithOptions(ctx context.Context, src image.Image, 
 	}
 
 	b := src.Bounds()
-	log.Printf("[AI] start provider=%s hd=%v src=%dx%d", c.cfg.Provider, opts.HD, b.Dx(), b.Dy())
+	log.Printf("[AI] start provider=%s task=%s hd=%v src=%dx%d", c.cfg.Provider, opts.Task, opts.HD, b.Dx(), b.Dy())
 
 	switch c.cfg.Provider {
 	case "gemini":
@@ -431,7 +452,7 @@ func (c *Client) ExtractTattooWithOptions(ctx context.Context, src image.Image, 
 		if err != nil {
 			return nil, c.cfg.Provider, err
 		}
-		img, provider, err := c.extractGemini(ctx, pngBytes, opts.HD)
+		img, provider, err := c.extractGemini(ctx, pngBytes, opts)
 		if errors.Is(err, ErrRateLimited) || errors.Is(err, ErrInvalidAIImage) {
 			log.Printf("[AI] fallback from=gemini to=gemini_vision reason=%v", err)
 			img2, prov2, err2 := c.extractGeminiVision(ctx, src, opts.HD)
@@ -465,7 +486,7 @@ func (c *Client) ExtractTattooWithOptions(ctx context.Context, src image.Image, 
 		if err != nil {
 			return nil, c.cfg.Provider, err
 		}
-		return c.extractOpenRouter(ctx, pngBytes, opts.HD)
+		return c.extractOpenRouter(ctx, pngBytes, opts)
 	case "openai":
 		maxSide := maxUpstreamSourceLong
 		if opts.HD {
@@ -475,7 +496,7 @@ func (c *Client) ExtractTattooWithOptions(ctx context.Context, src image.Image, 
 		if err != nil {
 			return nil, c.cfg.Provider, err
 		}
-		return c.extractOpenAI(ctx, pngBytes, opts.HD)
+		return c.extractOpenAI(ctx, pngBytes, opts)
 	default:
 		return nil, "", ErrNotConfigured
 	}
@@ -490,20 +511,26 @@ func encodeSourcePNGWithCap(src image.Image, maxSide int) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func extractionPrompt(hd bool) string {
-	if hd {
+func promptForOptions(opts ExtractOptions) string {
+	if opts.Task == TaskRemoveBackground {
+		if opts.HD {
+			return removeBgPromptHD
+		}
+		return removeBgPrompt
+	}
+	if opts.HD {
 		return tattooExtractionPromptHD
 	}
 	return tattooExtractionPrompt
 }
 
-func (c *Client) extractOpenAI(ctx context.Context, pngBytes []byte, hd bool) (image.Image, string, error) {
+func (c *Client) extractOpenAI(ctx context.Context, pngBytes []byte, opts ExtractOptions) (image.Image, string, error) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 
 	fields := map[string]string{
 		"model":          c.cfg.OpenAIModel,
-		"prompt":         extractionPrompt(hd),
+		"prompt":         promptForOptions(opts),
 		"input_fidelity": "high",
 		"size":           "auto",
 		"background":     "opaque",
@@ -575,7 +602,7 @@ func (c *Client) extractOpenAI(ctx context.Context, pngBytes []byte, hd bool) (i
 	return img, "openai", nil
 }
 
-func (c *Client) extractOpenRouter(ctx context.Context, pngBytes []byte, hd bool) (image.Image, string, error) {
+func (c *Client) extractOpenRouter(ctx context.Context, pngBytes []byte, opts ExtractOptions) (image.Image, string, error) {
 	dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
 	payload := map[string]any{
 		"model":      c.cfg.OpenRouterModel,
@@ -592,7 +619,7 @@ func (c *Client) extractOpenRouter(ctx context.Context, pngBytes []byte, hd bool
 					},
 					map[string]any{
 						"type": "text",
-						"text": extractionPrompt(hd),
+						"text": promptForOptions(opts),
 					},
 				},
 			},
@@ -712,9 +739,9 @@ type geminiBlob struct {
 	Data     string `json:"data,omitempty"`
 }
 
-func (c *Client) extractGemini(ctx context.Context, pngBytes []byte, hd bool) (image.Image, string, error) {
+func (c *Client) extractGemini(ctx context.Context, pngBytes []byte, opts ExtractOptions) (image.Image, string, error) {
 	modelName := c.cfg.GeminiModel
-	if hd && c.cfg.GeminiProModel != "" {
+	if opts.HD && c.cfg.GeminiProModel != "" {
 		modelName = c.cfg.GeminiProModel
 	}
 	payload := map[string]any{
@@ -728,7 +755,7 @@ func (c *Client) extractGemini(ctx context.Context, pngBytes []byte, hd bool) (i
 						},
 					},
 					map[string]any{
-						"text": extractionPrompt(hd),
+						"text": promptForOptions(opts),
 					},
 				},
 			},

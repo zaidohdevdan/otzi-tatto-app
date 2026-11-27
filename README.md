@@ -1,22 +1,26 @@
 # Ötzi Tattoo
 
-Conversor profissional de estêncil térmico para tatuadores, composto por um backend **Go 1.25 + PostgreSQL 16** (motor determinístico 1-bit + extração híbrida por IA) e um aplicativo móvel **Expo / React Native**.
+Conversor profissional de estêncil para tatuadores, composto por um backend **Go 1.25 + PostgreSQL 16** (motor determinístico 1-bit + extração híbrida por IA) e um **PWA em React (`web/`)** com mesa de luz interativa, comparador Antes/Depois em tempo real, simulador de carbono roxo, download PNG e compartilhamento nativo.
 
 ---
 
 ## Principais Recursos
 
+- **Estúdio Web PWA (`web/`)**:
+  - **Mesa de Luz Interativa**: arraste & solte, colagem instantânea (`Ctrl+V`) ou câmera/galeria.
+  - **Comparador Antes/Depois GPU** (`clip-path: inset`) para validar a fidelidade dos traços sobre a foto na pele.
+  - **Simulador de Superfície em 0 ms**: alterne entre **Papel Branco**, **Carbono Roxo Hectográfico** e **Darkroom** sem alterar o PNG exportado.
+  - **Borracha milimétrica** via Pointer Capture (`1,0 mm .. 12,0 mm`), atalhos de teclado (`C`, `E`, `M`, `I`, `Ctrl+Z`), toasts via `sonner` e drawers nativos via `vaul`.
+  - **SAC & Verificação de Pagamentos**: painel integrado pronto para reconciliação com Mercado Pago / Pix (`POST /api/v1/billing/sync`).
 - **Motor Determinístico de Estêncil 1-Bit (`internal/stencil`)**:
-  - Classificação automática do tipo de entrada (`paper`, `flash`, `photo`) e ajuste de nitidez para impressoras térmicas **58 mm (384 px)** e **80 mm (576 px)**.
+  - Classificação automática do tipo de entrada (`paper`, `flash`, `photo`) e ajuste de nitidez em alta definição (**576 px** padrão).
   - 6 modos de refino (`studio_line`, `bw_realism`, `color_realism`, `stipple`, `blackwork`, `dotwork`), supersampling **HD 3×** para assinantes Pro, remoção de fundo, rotação, recorte, espelhamento, espessura de traço e borracha manual.
 - **Extração de Tatuagem na Pele com IA (`internal/ai`)**:
   - Remoção de pele/pelos/fundo e redesenho em lineart puro (`#000000` em `#FFFFFF`) via Google Gemini (edição generativa + fallback Gemini Vision) ou Alibaba Qwen Vision.
   - Otimizações de custo: bypass determinístico (0 tokens) para desenhos em papel limpo, cache server-side por SHA-256 + `singleflight`, redução para JPEG Q80 ≤ 768 px nos fluxos Vision e telemetria de tokens.
 - **Autenticação, Planos SaaS e Assinaturas (`internal/auth`, `internal/plan`, `internal/billing`)**:
   - Planos **Demo** (gratuito com marca d'água e 3 extrações de IA/dia), **Plus** (6 modos e IA ilimitada) e **Pro** (Estúdio HD 3×).
-  - Pagamentos integrados via **RevenueCat** (App Store / Google Play), webhook autenticado idempotente e reconciliação via `/api/v1/billing/sync`.
-- **Impressão Térmica ESC/POS (`mobile/features/print`)**:
-  - Formatos de exportação 1-bit otimizados para impressoras térmicas Bluetooth e papel hectográfico.
+  - Autenticação Web segura por **cookies `HttpOnly; SameSite=Lax`** (`__Host-otzi_session` em HTTPS) + proteção **CSRF Double-Submit** (`X-CSRF-Token`), além de Bearer JWT para clientes de API.
 
 ---
 
@@ -47,8 +51,10 @@ otzi-tatto-app/
 │   ├── plan/                # Entitlements Demo/Plus/Pro e controle de cota diária
 │   ├── stencil/             # Pipeline 1-bit, filtros morfológicos, CLAHE, dithering
 │   └── store/               # JobStore em memória (TTL/LRU) e cache de IA SHA-256
-├── mobile/                  # App Expo (SDK 58) + React Native + NativeWind
-│   ├── features/            # Telas: splash, capture, preview, print, paywall, auth
+├── web/                     # React 19 + Vite + Tailwind v4 PWA (Mesa de Luz Digital)
+│   └── src/features/        # capture, studio (Compare/Canvas), auth, paywall, sac
+├── mobile/                  # App Expo legado (mantido para referência)
+│   ├── features/            # Telas: splash, capture, preview, paywall, auth
 │   └── lib/                 # Cliente API, SecureStore, RevenueCat SDK, métricas/export
 ├── Dockerfile               # Build multi-stage Go estático (Alpine 3.21, usuário não-root)
 ├── docker-compose.yml       # Stack local Postgres 16 + API

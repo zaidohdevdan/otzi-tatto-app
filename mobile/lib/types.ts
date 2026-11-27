@@ -1,4 +1,4 @@
-export type AppRoute = 'home' | 'preview' | 'print' | 'paywall' | 'auth';
+export type AppRoute = 'home' | 'preview' | 'paywall' | 'auth';
 
 export interface AuthUser {
   id: string;
@@ -26,7 +26,6 @@ export interface PlanEntitlements {
   watermark: boolean;
   imageLocked: boolean;
   allowExport: boolean;
-  allowPrint: boolean;
   allowAllStyles: boolean;
   allowHdExtract: boolean;
   dailyAiQuota: number;
@@ -43,8 +42,6 @@ export interface PlanStatus {
   provider?: string;
   expiresAt?: string | null;
 }
-
-export type PrinterWidthMm = 58 | 80;
 
 export type StencilMode =
   | 'bw_realism'
@@ -100,15 +97,13 @@ export interface StencilParams {
   threshold: number;
   /** Invert black/white tones. */
   invert: boolean;
-  /** Printer paper width in mm (58mm = 384px, 80mm = 576px). */
-  printerWidthMm: PrinterWidthMm;
   /** Studio refinement style. */
   mode?: StencilMode;
   /** Clockwise rotation in degrees. */
   rotateDeg?: RotateDeg;
   /** Remove border-connected background deterministically. */
   removeBg?: boolean;
-  /** Scale artwork within thermal paper width (50..100). */
+  /** Scale artwork within canvas width (25..100). */
   scalePct?: number;
   /** Ink stroke dilation radius (0, 1, 2 px). */
   strokeWidth?: StrokeWidth;
@@ -135,25 +130,3 @@ export interface StencilResult {
   tier?: PlanTier;
   locked?: boolean;
 }
-
-export interface BluetoothPrinter {
-  id: string;
-  name: string;
-  address: string;
-  lastUsed?: boolean;
-}
-
-export type PrintState =
-  | { status: 'idle' }
-  | { status: 'connecting'; printerName: string }
-  | { status: 'printing'; progress: number; printerName: string }
-  | { status: 'success'; printerName: string }
-  | { status: 'error'; code: PrintErrorCode; message: string };
-
-export type PrintErrorCode =
-  | 'PERMISSION_DENIED'
-  | 'BLUETOOTH_OFF'
-  | 'PRINTER_DISCONNECTED'
-  | 'OUT_OF_PAPER'
-  | 'PRINT_INTERRUPTED'
-  | 'UNKNOWN';

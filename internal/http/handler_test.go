@@ -714,18 +714,22 @@ func TestSaaSTierLockingWatermarkAndSubscriptionFlow(t *testing.T) {
 		t.Fatalf("expected initial tier=demo, got %q (err=%v)", status.Tier, err)
 	}
 
-	// 2. Demo rejects non-studio_line modes with 402 Payment Required.
-	lockedBody, lockedCT := createMultipartBody(t, "image", "art.png", createSamplePNG(t, 200, 200), map[string]string{
+	// 2. Demo allows previewing all 6 studio styles (including blackwork) with watermark + X-Stencil-Locked=true.
+	previewBody, previewCT := createMultipartBody(t, "image", "art.png", createSamplePNG(t, 200, 200), map[string]string{
 		"width_mm": "58",
 		"mode":     "blackwork",
 	})
-	lockedReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", lockedBody)
-	lockedReq.Header.Set("Content-Type", lockedCT)
-	lockedReq.Header.Set("X-Otzi-Client-Id", cid)
-	lockedRec := httptest.NewRecorder()
-	srv.ServeHTTP(lockedRec, lockedReq)
-	if lockedRec.Code != http.StatusPaymentRequired {
-		t.Fatalf("expected 402 on locked mode in demo tier, got %d: %s", lockedRec.Code, lockedRec.Body.String())
+	previewReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", previewBody)
+	previewReq.Header.Set("Content-Type", previewCT)
+	previewReq.Header.Set("X-Otzi-Client-Id", cid)
+	previewRec := httptest.NewRecorder()
+	srv.ServeHTTP(previewRec, previewReq)
+	if previewRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on blackwork preview in demo tier, got %d: %s", previewRec.Code, previewRec.Body.String())
+	}
+	if previewRec.Header().Get("X-Stencil-Tier") != "demo" || previewRec.Header().Get("X-Stencil-Locked") != "true" || previewRec.Header().Get("X-Stencil-Algorithm") != "blackwork" {
+		t.Fatalf("expected demo+locked+blackwork headers, got tier=%q locked=%q algo=%q",
+			previewRec.Header().Get("X-Stencil-Tier"), previewRec.Header().Get("X-Stencil-Locked"), previewRec.Header().Get("X-Stencil-Algorithm"))
 	}
 
 	// 3. Anonymous subscribe to Plus must fail with 401 Unauthorized.
@@ -785,8 +789,8 @@ func TestSaaSTierLockingWatermarkAndSubscriptionFlow(t *testing.T) {
 		t.Fatalf("unexpected register payload: %v (%s)", err, regRec.Body.String())
 	}
 
-	// 7. Authenticated Demo user enforces 3 distinct AI extractions/day on their guest job and blocks the 4th with 402.
-	for i, rot := range []int{0, 90, 180} {
+	// 7. Authenticated Demo user enforces 2 lifetime AI uses on their guest job and blocks the 3rd with 402.
+	for i, rot := range []int{0, 90} {
 		aiReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", strings.NewReader(fmt.Sprintf(`{"rotate_deg":%d}`, rot)))
 		aiReq.Header.Set("Content-Type", "application/json")
 		aiReq.Header.Set("Authorization", "Bearer "+regPayload.Token)
@@ -797,14 +801,14 @@ func TestSaaSTierLockingWatermarkAndSubscriptionFlow(t *testing.T) {
 			t.Fatalf("demo extract-ai %d expected 200, got %d: %s", i+1, aiRec.Code, aiRec.Body.String())
 		}
 	}
-	blockedAI := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", strings.NewReader(`{"rotate_deg":270}`))
+	blockedAI := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", strings.NewReader(`{"rotate_deg":180}`))
 	blockedAI.Header.Set("Content-Type", "application/json")
 	blockedAI.Header.Set("Authorization", "Bearer "+regPayload.Token)
 	blockedAI.Header.Set("X-Otzi-Client-Id", cid)
 	blockedAIRec := httptest.NewRecorder()
 	srv.ServeHTTP(blockedAIRec, blockedAI)
 	if blockedAIRec.Code != http.StatusPaymentRequired {
-		t.Fatalf("expected 402 on 4th demo extract-ai, got %d: %s", blockedAIRec.Code, blockedAIRec.Body.String())
+		t.Fatalf("expected 402 on 3rd demo extract-ai, got %d: %s", blockedAIRec.Code, blockedAIRec.Body.String())
 	}
 
 	// /me rejects unauthenticated and bogus token, accepts valid Bearer token and rotates token.
@@ -1024,9 +1028,11 @@ func TestBillingWebhookSyncAndLiveGuard(t *testing.T) {
 }
 
 type mockHDExtractor struct {
-	img    image.Image
-	calls  int
-	lastHD bool
+	img      image.Image
+	err      error
+	calls    int
+	lastHD   bool
+	lastTask ai.ExtractTask
 }
 
 func (m *mockHDExtractor) ProviderName() string {
@@ -1040,6 +1046,10 @@ func (m *mockHDExtractor) ExtractTattoo(ctx context.Context, src image.Image) (i
 func (m *mockHDExtractor) ExtractTattooWithOptions(_ context.Context, _ image.Image, opts ai.ExtractOptions) (image.Image, string, error) {
 	m.calls++
 	m.lastHD = opts.HD
+	m.lastTask = opts.Task
+	if m.err != nil {
+		return nil, "mock-hd", m.err
+	}
 	return m.img, "mock-hd", nil
 }
 
@@ -1143,8 +1153,8 @@ func TestExtractAIDeterministicBypassForCleanPaper(t *testing.T) {
 	if got := aiRec.Header().Get("X-Stencil-AI-Provider"); got != "deterministic" {
 		t.Fatalf("expected X-Stencil-AI-Provider=deterministic, got %q", got)
 	}
-	if got := aiRec.Header().Get("X-Stencil-AI-Remaining"); got != "3" {
-		t.Fatalf("expected full demo quota 3 preserved on bypass, got %q", got)
+	if got := aiRec.Header().Get("X-Stencil-AI-Remaining"); got != "2" {
+		t.Fatalf("expected full demo lifetime quota 2 preserved on bypass, got %q", got)
 	}
 }
 
@@ -1180,8 +1190,8 @@ func TestExtractAIServerCacheDeduplicatesByContentHash(t *testing.T) {
 	if rec1.Code != http.StatusOK {
 		t.Fatalf("expected 200 on first extract-ai, got %d: %s", rec1.Code, rec1.Body.String())
 	}
-	if rec1.Header().Get("X-Stencil-AI-Cache") != "miss" || rec1.Header().Get("X-Stencil-AI-Remaining") != "2" {
-		t.Fatalf("expected cache=miss and remaining=2, got cache=%q rem=%q",
+	if rec1.Header().Get("X-Stencil-AI-Cache") != "miss" || rec1.Header().Get("X-Stencil-AI-Remaining") != "1" {
+		t.Fatalf("expected cache=miss and remaining=1, got cache=%q rem=%q",
 			rec1.Header().Get("X-Stencil-AI-Cache"), rec1.Header().Get("X-Stencil-AI-Remaining"))
 	}
 
@@ -1193,12 +1203,67 @@ func TestExtractAIServerCacheDeduplicatesByContentHash(t *testing.T) {
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("expected 200 on cached extract-ai, got %d: %s", rec2.Code, rec2.Body.String())
 	}
-	if rec2.Header().Get("X-Stencil-AI-Cache") != "hit" || rec2.Header().Get("X-Stencil-AI-Remaining") != "2" {
-		t.Fatalf("expected cache=hit and remaining=2, got cache=%q rem=%q",
+	if rec2.Header().Get("X-Stencil-AI-Cache") != "hit" || rec2.Header().Get("X-Stencil-AI-Remaining") != "1" {
+		t.Fatalf("expected cache=hit and remaining=1, got cache=%q rem=%q",
 			rec2.Header().Get("X-Stencil-AI-Cache"), rec2.Header().Get("X-Stencil-AI-Remaining"))
 	}
 	if hdExt.calls != 1 {
 		t.Fatalf("expected extractor called strictly once across duplicate photo, got %d", hdExt.calls)
+	}
+
+	// Third call as AI remove-bg must NOT hit the extract cache key, must dispatch TaskRemoveBackground,
+	// set X-Stencil-BG-Removed=true, and consume the 2nd Demo lifetime credit.
+	bgReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+job1+"/remove-bg", nil)
+	bgReq.Header.Set("Authorization", "Bearer "+token)
+	bgRec := httptest.NewRecorder()
+	srv.ServeHTTP(bgRec, bgReq)
+	if bgRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on AI remove-bg, got %d: %s", bgRec.Code, bgRec.Body.String())
+	}
+	if bgRec.Header().Get("X-Stencil-BG-Removed") != "true" || bgRec.Header().Get("X-Stencil-AI-Remaining") != "0" {
+		t.Fatalf("expected X-Stencil-BG-Removed=true and rem=0, got bg=%q rem=%q",
+			bgRec.Header().Get("X-Stencil-BG-Removed"), bgRec.Header().Get("X-Stencil-AI-Remaining"))
+	}
+	if hdExt.lastTask != ai.TaskRemoveBackground || hdExt.calls != 2 {
+		t.Fatalf("expected TaskRemoveBackground and calls=2, got task=%q calls=%d", hdExt.lastTask, hdExt.calls)
+	}
+}
+
+func TestAIUpstreamFailureRefundsQuota(t *testing.T) {
+	hdExt := &mockHDExtractor{err: ai.ErrRateLimited}
+	srv := NewServerWithExtractor(store.NewJobStore(5*time.Minute, 10), hdExt)
+	token := mustRegisterAndSubscribe(t, srv, "refund@otzi.test", "demo")
+
+	body, ct := createMultipartBody(t, "image", "photo.png", createPhotoSamplePNG(t, 240, 240), map[string]string{
+		"width_mm": "58",
+		"mode":     "studio_line",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", body)
+	req.Header.Set("Content-Type", ct)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	jobID := rec.Header().Get("X-Stencil-Job-Id")
+
+	failReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/remove-bg", nil)
+	failReq.Header.Set("Authorization", "Bearer "+token)
+	failRec := httptest.NewRecorder()
+	srv.ServeHTTP(failRec, failReq)
+	if failRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on upstream rate limit, got %d", failRec.Code)
+	}
+
+	// Quota must remain 2/2 after upstream error.
+	pReq := httptest.NewRequest(http.MethodGet, "/api/v1/plan", nil)
+	pReq.Header.Set("Authorization", "Bearer "+token)
+	pRec := httptest.NewRecorder()
+	srv.ServeHTTP(pRec, pReq)
+	var st plan.Status
+	if err := json.Unmarshal(pRec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode plan status: %v", err)
+	}
+	if st.AIRemainingPeriod != 2 || st.AIUsedPeriod != 0 {
+		t.Fatalf("expected Demo lifetime quota refunded to 2 remaining / 0 used, got rem=%d used=%d", st.AIRemainingPeriod, st.AIUsedPeriod)
 	}
 }
 
@@ -1306,5 +1371,90 @@ func TestRateLimiterTrustedProxies(t *testing.T) {
 	reqProxied.Header.Set("X-Forwarded-For", "198.51.100.99, 198.51.100.55, 172.16.0.5")
 	if got := extractClientIP(reqProxied, trusted); got != "198.51.100.55" {
 		t.Fatalf("expected rightmost non-trusted XFF IP 198.51.100.55, got %q", got)
+	}
+}
+
+func TestWebCookieAuthAndCSRFProtection(t *testing.T) {
+	srv := NewServer(store.NewJobStore(5*time.Minute, 10))
+
+	// 1. Register over HTTPS proxy -> sets __Host-otzi_session (HttpOnly, Secure) and otzi_csrf.
+	regReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", strings.NewReader(`{"name":"Web Artist","email":"web@otzi.test","password":"segredo123"}`))
+	regReq.Header.Set("Content-Type", "application/json")
+	regReq.Header.Set("X-Forwarded-Proto", "https")
+	regRec := httptest.NewRecorder()
+	srv.ServeHTTP(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on register, got %d: %s", regRec.Code, regRec.Body.String())
+	}
+
+	var sessionCookie, csrfCookie *http.Cookie
+	for _, c := range regRec.Result().Cookies() {
+		if c.Name == sessionCookieSecure {
+			sessionCookie = c
+		}
+		if c.Name == csrfCookieName {
+			csrfCookie = c
+		}
+	}
+	if sessionCookie == nil || !sessionCookie.HttpOnly || !sessionCookie.Secure {
+		t.Fatalf("expected hardened __Host-otzi_session HttpOnly+Secure cookie, got %+v", sessionCookie)
+	}
+	if csrfCookie == nil || csrfCookie.Value == "" || csrfCookie.HttpOnly {
+		t.Fatalf("expected readable otzi_csrf cookie, got %+v", csrfCookie)
+	}
+
+	// 2. GET /api/v1/auth/me authenticates via HttpOnly cookie without Bearer header.
+	meReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	meReq.Header.Set("X-Forwarded-Proto", "https")
+	meReq.AddCookie(sessionCookie)
+	meReq.AddCookie(csrfCookie)
+	meRec := httptest.NewRecorder()
+	srv.ServeHTTP(meRec, meReq)
+	if meRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on cookie /auth/me, got %d: %s", meRec.Code, meRec.Body.String())
+	}
+
+	// 3. Mutating cookie-auth POST without X-CSRF-Token must fail with 403 Forbidden.
+	noCSRF := httptest.NewRequest(http.MethodPost, "/api/v1/plan/subscribe", strings.NewReader(`{"tier":"plus"}`))
+	noCSRF.Header.Set("Content-Type", "application/json")
+	noCSRF.AddCookie(sessionCookie)
+	noCSRF.AddCookie(csrfCookie)
+	noCSRFRec := httptest.NewRecorder()
+	srv.ServeHTTP(noCSRFRec, noCSRF)
+	if noCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without X-CSRF-Token on cookie POST, got %d", noCSRFRec.Code)
+	}
+
+	// 4. Matching X-CSRF-Token succeeds and updates plan.
+	withCSRF := httptest.NewRequest(http.MethodPost, "/api/v1/plan/subscribe", strings.NewReader(`{"tier":"plus"}`))
+	withCSRF.Header.Set("Content-Type", "application/json")
+	withCSRF.Header.Set(csrfHeaderName, csrfCookie.Value)
+	withCSRF.AddCookie(sessionCookie)
+	withCSRF.AddCookie(csrfCookie)
+	withCSRFRec := httptest.NewRecorder()
+	srv.ServeHTTP(withCSRFRec, withCSRF)
+	if withCSRFRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid X-CSRF-Token, got %d: %s", withCSRFRec.Code, withCSRFRec.Body.String())
+	}
+
+	// 5. Logout with valid CSRF token revokes session & expires cookies.
+	logoutReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+	logoutReq.Header.Set(csrfHeaderName, csrfCookie.Value)
+	logoutReq.Header.Set("X-Forwarded-Proto", "https")
+	logoutReq.AddCookie(sessionCookie)
+	logoutReq.AddCookie(csrfCookie)
+	logoutRec := httptest.NewRecorder()
+	srv.ServeHTTP(logoutRec, logoutReq)
+	if logoutRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on cookie logout, got %d: %s", logoutRec.Code, logoutRec.Body.String())
+	}
+
+	// 6. Reusing revoked cookie fails with 401.
+	meAfter := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	meAfter.AddCookie(sessionCookie)
+	meAfterRec := httptest.NewRecorder()
+	srv.ServeHTTP(meAfterRec, meAfter)
+	if meAfterRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 reusing revoked session cookie, got %d", meAfterRec.Code)
 	}
 }

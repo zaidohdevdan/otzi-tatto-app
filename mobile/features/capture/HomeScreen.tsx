@@ -154,7 +154,7 @@ export function HomeScreen({
         </View>
 
         <Text className="mt-3 text-center font-sans text-[11px] text-stone-500">
-          Extração da pele e 6 refinos prontos para impressão térmica
+          Extração da pele e 6 refinos prontos para salvar e compartilhar
         </Text>
       </View>
     </SafeAreaView>

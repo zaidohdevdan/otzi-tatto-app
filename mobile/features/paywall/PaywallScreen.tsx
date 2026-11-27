@@ -39,7 +39,7 @@ const PLAN_FEATURES: Record<PlanTier, string[]> = {
   plus: [
     'Remove marca d’água e desbloqueia a imagem',
     'Todos os 6 estilos de estúdio (P&B, Colorido, Pontilhado, Lineart, Blackwork, Dotwork)',
-    'Download na galeria, compartilhamento e impressão térmica 58/80 mm',
+    'Download na galeria e compartilhamento sem marca d’água',
     '100 extrações da pele (IA) por dia',
   ],
   pro: [

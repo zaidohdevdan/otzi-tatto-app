@@ -67,8 +67,15 @@ func HashImageKey(img image.Image, hd bool) string {
 
 // HashScopedImageKey isolates cached AI results strictly per ownerKey (tenant).
 func HashScopedImageKey(ownerKey string, img image.Image, hd bool) string {
+	return HashScopedTaskImageKey(ownerKey, "", img, hd)
+}
+
+// HashScopedTaskImageKey isolates cached AI results per ownerKey, AI task, and HD mode.
+func HashScopedTaskImageKey(ownerKey, task string, img image.Image, hd bool) string {
 	h := sha256.New()
 	_, _ = h.Write([]byte(ownerKey))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(task))
 	_, _ = h.Write([]byte{0})
 	if hd {
 		_, _ = h.Write([]byte{1})

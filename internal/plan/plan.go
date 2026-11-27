@@ -21,6 +21,15 @@ const (
 	TierPro  Tier = "pro"
 )
 
+const (
+	QuotaWindowLifetime = "lifetime"
+	QuotaWindowMonthly  = "monthly"
+
+	QuotaExhaustedLifetime = "lifetime"
+	QuotaExhaustedMonthly  = "monthly"
+	QuotaExhaustedDaily    = "daily"
+)
+
 // Entitlements describes the feature flags, quotas, and pricing for a SaaS tier.
 type Entitlements struct {
 	Tier            Tier   `json:"tier"`
@@ -29,18 +38,22 @@ type Entitlements struct {
 	Watermark       bool   `json:"watermark"`
 	ImageLocked     bool   `json:"image_locked"`
 	AllowExport     bool   `json:"allow_export"`
-	AllowPrint      bool   `json:"allow_print"`
 	AllowAllStyles  bool   `json:"allow_all_styles"`
 	AllowHDExtract  bool   `json:"allow_hd_extract"`
 	DailyAIQuota    int    `json:"daily_ai_quota"`
+	MonthlyAIQuota  int    `json:"monthly_ai_quota"`
+	QuotaWindow     string `json:"quota_window"`
 }
 
-// Status represents a client's current SaaS subscription and daily AI usage.
+// Status represents a client's current SaaS subscription and AI usage counters.
 type Status struct {
 	Tier               Tier           `json:"tier"`
 	Entitlements       Entitlements   `json:"entitlements"`
 	AIUsedToday        int            `json:"ai_used_today"`
 	AIRemainingToday   int            `json:"ai_remaining_today"`
+	AIUsedPeriod       int            `json:"ai_used_period"`
+	AIRemainingPeriod  int            `json:"ai_remaining_period"`
+	QuotaWindow        string         `json:"quota_window"`
 	Plans              []Entitlements `json:"plans"`
 	Provider           string         `json:"provider,omitempty"`
 	SubscriptionStatus string         `json:"subscription_status,omitempty"`
@@ -49,17 +62,38 @@ type Status struct {
 	BillingMode        string         `json:"billing_mode,omitempty"`
 }
 
-// Record holds persisted subscription tier, billing metadata, and UTC daily AI usage.
+// Record holds persisted subscription tier, billing metadata, and AI usage counters.
 type Record struct {
 	Tier               Tier       `json:"tier"`
 	UsageDay           string     `json:"usage_day"`
 	AIUsedDay          int        `json:"ai_used_day"`
+	UsageMonth         string     `json:"usage_month"`
+	AIUsedMonth        int        `json:"ai_used_month"`
+	AIUsedLifetime     int        `json:"ai_used_lifetime"`
 	Provider           string     `json:"provider,omitempty"`
 	Status             string     `json:"status,omitempty"`
 	ExternalCustomerID string     `json:"external_customer_id,omitempty"`
 	ExternalProductID  string     `json:"external_product_id,omitempty"`
 	ExpiresAt          *time.Time `json:"expires_at,omitempty"`
 	LastEventID        string     `json:"last_event_id,omitempty"`
+}
+
+// QuotaLimit defines daily anti-abuse and period/lifetime limits for AI operations.
+type QuotaLimit struct {
+	DailyLimit  int
+	PeriodLimit int
+	IsLifetime  bool
+}
+
+// QuotaConsumeResult reports atomic AI quota reservation outcomes.
+type QuotaConsumeResult struct {
+	Allowed         bool
+	IsLifetime      bool
+	ExhaustedReason string
+	UsedToday       int
+	UsedPeriod      int
+	RemainingToday  int
+	RemainingPeriod int
 }
 
 // SubscriptionUpdate carries provider-verified subscription state changes.
@@ -82,13 +116,14 @@ type BillingEvent struct {
 	Tier       Tier
 }
 
-// Repository defines the persistence contract for SaaS plans, billing state, and daily AI quotas.
+// Repository defines the persistence contract for SaaS plans, billing state, and AI quotas.
 type Repository interface {
 	Get(ctx context.Context, key, todayUTC string) (Record, error)
 	SetTier(ctx context.Context, key string, tier Tier, todayUTC string) (Record, error)
 	ApplySubscription(ctx context.Context, key string, update SubscriptionUpdate, todayUTC string) (Record, error)
 	RecordBillingEvent(ctx context.Context, evt BillingEvent) (alreadyProcessed bool, err error)
-	ConsumeAIQuota(ctx context.Context, key, todayUTC string, dailyLimit int) (usedToday int, allowed bool, err error)
+	ConsumeAIQuota(ctx context.Context, key, todayUTC, monthUTC string, limit QuotaLimit) (usedToday int, usedPeriod int, exhaustedReason string, allowed bool, err error)
+	RefundAIQuota(ctx context.Context, key, todayUTC, monthUTC string, isLifetime bool) error
 }
 
 var catalogOrder = []Tier{TierDemo, TierPlus, TierPro}
@@ -101,10 +136,11 @@ var catalog = map[Tier]Entitlements{
 		Watermark:       true,
 		ImageLocked:     true,
 		AllowExport:     false,
-		AllowPrint:      false,
-		AllowAllStyles:  false,
+		AllowAllStyles:  true,
 		AllowHDExtract:  false,
-		DailyAIQuota:    3,
+		DailyAIQuota:    2,
+		MonthlyAIQuota:  2,
+		QuotaWindow:     QuotaWindowLifetime,
 	},
 	TierPlus: {
 		Tier:            TierPlus,
@@ -113,10 +149,11 @@ var catalog = map[Tier]Entitlements{
 		Watermark:       false,
 		ImageLocked:     false,
 		AllowExport:     true,
-		AllowPrint:      true,
 		AllowAllStyles:  true,
 		AllowHDExtract:  false,
-		DailyAIQuota:    100,
+		DailyAIQuota:    8,
+		MonthlyAIQuota:  60,
+		QuotaWindow:     QuotaWindowMonthly,
 	},
 	TierPro: {
 		Tier:            TierPro,
@@ -125,10 +162,11 @@ var catalog = map[Tier]Entitlements{
 		Watermark:       false,
 		ImageLocked:     false,
 		AllowExport:     true,
-		AllowPrint:      true,
 		AllowAllStyles:  true,
 		AllowHDExtract:  true,
-		DailyAIQuota:    500,
+		DailyAIQuota:    20,
+		MonthlyAIQuota:  180,
+		QuotaWindow:     QuotaWindowMonthly,
 	},
 }
 
@@ -189,14 +227,23 @@ func newFilePlanRepo(dataPath string) (*filePlanRepo, error) {
 	return r, nil
 }
 
+func monthFromDayUTC(dayUTC string) string {
+	if len(dayUTC) >= 7 {
+		return dayUTC[:7]
+	}
+	return time.Now().UTC().Format("2006-01")
+}
+
 func (r *filePlanRepo) getOrCreateLocked(key, todayUTC string) *Record {
+	monthUTC := monthFromDayUTC(todayUTC)
 	rec, ok := r.clients[key]
 	if !ok {
 		rec = &Record{
-			Tier:     TierDemo,
-			UsageDay: todayUTC,
-			Provider: "manual",
-			Status:   "active",
+			Tier:       TierDemo,
+			UsageDay:   todayUTC,
+			UsageMonth: monthUTC,
+			Provider:   "manual",
+			Status:     "active",
 		}
 		r.clients[key] = rec
 		return rec
@@ -204,6 +251,10 @@ func (r *filePlanRepo) getOrCreateLocked(key, todayUTC string) *Record {
 	if rec.UsageDay != todayUTC {
 		rec.UsageDay = todayUTC
 		rec.AIUsedDay = 0
+	}
+	if rec.UsageMonth != monthUTC {
+		rec.UsageMonth = monthUTC
+		rec.AIUsedMonth = 0
 	}
 	return rec
 }
@@ -271,16 +322,61 @@ func (r *filePlanRepo) RecordBillingEvent(_ context.Context, evt BillingEvent) (
 	return false, nil
 }
 
-func (r *filePlanRepo) ConsumeAIQuota(_ context.Context, key, todayUTC string, dailyLimit int) (int, bool, error) {
+func (r *filePlanRepo) ConsumeAIQuota(_ context.Context, key, todayUTC, monthUTC string, limit QuotaLimit) (int, int, string, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rec := r.getOrCreateLocked(key, todayUTC)
-	if rec.AIUsedDay >= dailyLimit {
-		return rec.AIUsedDay, false, nil
+	if rec.UsageMonth != monthUTC {
+		rec.UsageMonth = monthUTC
+		rec.AIUsedMonth = 0
 	}
+	if limit.IsLifetime {
+		if rec.AIUsedLifetime >= limit.PeriodLimit {
+			return rec.AIUsedDay, rec.AIUsedLifetime, QuotaExhaustedLifetime, false, nil
+		}
+		rec.AIUsedLifetime++
+		rec.AIUsedDay++
+		_ = r.saveLocked()
+		return rec.AIUsedDay, rec.AIUsedLifetime, "", true, nil
+	}
+	if rec.AIUsedMonth >= limit.PeriodLimit {
+		return rec.AIUsedDay, rec.AIUsedMonth, QuotaExhaustedMonthly, false, nil
+	}
+	if rec.AIUsedDay >= limit.DailyLimit {
+		return rec.AIUsedDay, rec.AIUsedMonth, QuotaExhaustedDaily, false, nil
+	}
+	rec.AIUsedMonth++
 	rec.AIUsedDay++
 	_ = r.saveLocked()
-	return rec.AIUsedDay, true, nil
+	return rec.AIUsedDay, rec.AIUsedMonth, "", true, nil
+}
+
+func (r *filePlanRepo) RefundAIQuota(_ context.Context, key, todayUTC, monthUTC string, isLifetime bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec := r.getOrCreateLocked(key, todayUTC)
+	if rec.UsageMonth != monthUTC {
+		rec.UsageMonth = monthUTC
+		rec.AIUsedMonth = 0
+	}
+	if isLifetime {
+		if rec.AIUsedLifetime > 0 {
+			rec.AIUsedLifetime--
+		}
+		if rec.AIUsedDay > 0 {
+			rec.AIUsedDay--
+		}
+		_ = r.saveLocked()
+		return nil
+	}
+	if rec.AIUsedMonth > 0 {
+		rec.AIUsedMonth--
+	}
+	if rec.AIUsedDay > 0 {
+		rec.AIUsedDay--
+	}
+	_ = r.saveLocked()
+	return nil
 }
 
 func (r *filePlanRepo) loadLocked() error {
@@ -424,18 +520,48 @@ func effectiveTierAndStatus(rec Record, now time.Time) (Tier, string) {
 	return tier, status
 }
 
+func quotaLimitForTier(t Tier) QuotaLimit {
+	ent, ok := catalog[t]
+	if !ok {
+		ent = catalog[TierDemo]
+	}
+	return QuotaLimit{
+		DailyLimit:  ent.DailyAIQuota,
+		PeriodLimit: ent.MonthlyAIQuota,
+		IsLifetime:  ent.QuotaWindow == QuotaWindowLifetime,
+	}
+}
+
 func buildStatus(rec Record, now time.Time) Status {
 	tier, subStatus := effectiveTierAndStatus(rec, now)
 	ent := catalog[tier]
-	rem := ent.DailyAIQuota - rec.AIUsedDay
-	if rem < 0 {
-		rem = 0
+	usedPeriod := rec.AIUsedMonth
+	if ent.QuotaWindow == QuotaWindowLifetime {
+		usedPeriod = rec.AIUsedLifetime
+	}
+	remPeriod := ent.MonthlyAIQuota - usedPeriod
+	if remPeriod < 0 {
+		remPeriod = 0
+	}
+	remToday := ent.DailyAIQuota - rec.AIUsedDay
+	if ent.QuotaWindow == QuotaWindowLifetime || remPeriod < remToday {
+		remToday = remPeriod
+	}
+	if remToday < 0 {
+		remToday = 0
+	}
+	usedToday := rec.AIUsedDay
+	if ent.QuotaWindow == QuotaWindowLifetime {
+		usedToday = usedPeriod
 	}
 	return Status{
 		Tier:               ent.Tier,
 		Entitlements:       ent,
-		AIUsedToday:        rec.AIUsedDay,
-		AIRemainingToday:   rem,
+		AIUsedToday:        usedToday,
+		AIRemainingToday:   remToday,
+		AIUsedPeriod:       usedPeriod,
+		AIRemainingPeriod:  remPeriod,
+		QuotaWindow:        ent.QuotaWindow,
 		Plans:              AllEntitlements(),
 		Provider:           rec.Provider,
 		SubscriptionStatus: subStatus,
@@ -491,24 +617,62 @@ func (s *Store) RecordBillingEvent(evt BillingEvent) (bool, error) {
 	return s.repo.RecordBillingEvent(context.Background(), evt)
 }
 
-// ConsumeAIQuota attempts to consume 1 daily AI extraction unit for the client.
+// ConsumeAIQuota attempts to consume 1 AI unit and returns the primary remaining quota.
 func (s *Store) ConsumeAIQuota(clientID string) (remaining int, allowed bool) {
+	res := s.ConsumeAIQuotaDetailed(clientID)
+	if !res.Allowed {
+		return 0, false
+	}
+	return res.RemainingToday, true
+}
+
+// ConsumeAIQuotaDetailed atomically reserves 1 AI credit honoring lifetime (Demo)
+// or monthly + daily anti-abuse (Plus/Pro) caps.
+func (s *Store) ConsumeAIQuotaDetailed(clientID string) QuotaConsumeResult {
 	key := sanitizeClientID(clientID)
-	now := s.nowFn()
-	today := now.UTC().Format("2006-01-02")
+	now := s.nowFn().UTC()
+	today := now.Format("2006-01-02")
+	month := now.Format("2006-01")
 	rec, err := s.repo.Get(context.Background(), key, today)
 	if err != nil {
-		return 0, false
+		return QuotaConsumeResult{}
 	}
 	tier, _ := effectiveTierAndStatus(rec, now)
-	quota := DailyQuotaForTier(tier)
-	used, ok, err := s.repo.ConsumeAIQuota(context.Background(), key, today, quota)
+	limit := quotaLimitForTier(tier)
+	usedToday, usedPeriod, exhaustedReason, ok, err := s.repo.ConsumeAIQuota(context.Background(), key, today, month, limit)
 	if err != nil || !ok {
-		return 0, false
+		return QuotaConsumeResult{
+			Allowed:         false,
+			IsLifetime:      limit.IsLifetime,
+			ExhaustedReason: exhaustedReason,
+		}
 	}
-	rem := quota - used
-	if rem < 0 {
-		rem = 0
+	remPeriod := limit.PeriodLimit - usedPeriod
+	if remPeriod < 0 {
+		remPeriod = 0
 	}
-	return rem, true
+	remToday := limit.DailyLimit - usedToday
+	if limit.IsLifetime || remPeriod < remToday {
+		remToday = remPeriod
+	}
+	if remToday < 0 {
+		remToday = 0
+	}
+	return QuotaConsumeResult{
+		Allowed:         true,
+		IsLifetime:      limit.IsLifetime,
+		UsedToday:       usedToday,
+		UsedPeriod:      usedPeriod,
+		RemainingToday:  remToday,
+		RemainingPeriod: remPeriod,
+	}
+}
+
+// RefundAIQuota restores 1 previously reserved AI credit when upstream AI fails.
+func (s *Store) RefundAIQuota(clientID string, isLifetime bool) {
+	key := sanitizeClientID(clientID)
+	now := s.nowFn().UTC()
+	today := now.Format("2006-01-02")
+	month := now.Format("2006-01")
+	_ = s.repo.RefundAIQuota(context.Background(), key, today, month, isLifetime)
 }

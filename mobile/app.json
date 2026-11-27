@@ -17,8 +17,7 @@
       "infoPlist": {
         "NSCameraUsageDescription": "Precisamos da câmera para fotografar sua arte e gerar o decalque.",
         "NSPhotoLibraryUsageDescription": "Precisamos acessar sua galeria para selecionar uma arte.",
-        "NSPhotoLibraryAddUsageDescription": "Precisamos salvar o decalque gerado na sua galeria.",
-        "NSBluetoothAlwaysUsageDescription": "Precisamos do Bluetooth para conectar à sua impressora térmica."
+        "NSPhotoLibraryAddUsageDescription": "Precisamos salvar o decalque gerado na sua galeria."
       }
     },
     "android": {
@@ -29,13 +28,7 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "permissions": [
-        "android.permission.CAMERA",
-        "android.permission.BLUETOOTH",
-        "android.permission.BLUETOOTH_ADMIN",
-        "android.permission.BLUETOOTH_SCAN",
-        "android.permission.BLUETOOTH_CONNECT"
-      ],
+      "permissions": ["android.permission.CAMERA"],
       "predictiveBackGestureEnabled": false
     },
     "plugins": [

@@ -1,5 +1,5 @@
-import { maxPrintableWidthCm } from './stencilMetrics';
-import { ErasePoint, EraseStroke, PrinterWidthMm } from './types';
+import { maxStencilWidthCm } from './stencilMetrics';
+import { ErasePoint, EraseStroke } from './types';
 
 export const MIN_ERASER_TIP_MM = 1;
 export const MAX_ERASER_TIP_MM = 12;
@@ -41,19 +41,15 @@ export function computeContainedImageRect(
 }
 
 /**
- * Converts physical tip diameter in mm to a radius normalized against the stencil width,
- * accounting for 203 dpi thermal printable width (48 mm on 58mm roll, 72 mm on 80mm roll).
+ * Converts physical tip diameter in mm to a radius normalized against the standard stencil width (72 mm).
  */
-export function tipMmToNormalizedRadius(
-  tipMm: number,
-  printerWidthMm: PrinterWidthMm
-): number {
+export function tipMmToNormalizedRadius(tipMm: number): number {
   const clampedMm = Math.min(
     MAX_ERASER_TIP_MM,
     Math.max(MIN_ERASER_TIP_MM, tipMm)
   );
-  const printableWidthMm = maxPrintableWidthCm(printerWidthMm) * 10;
-  return Number((clampedMm / 2 / printableWidthMm).toFixed(5));
+  const referenceWidthMm = maxStencilWidthCm() * 10;
+  return Number((clampedMm / 2 / referenceWidthMm).toFixed(5));
 }
 
 export function normalizedRadiusToScreenPx(

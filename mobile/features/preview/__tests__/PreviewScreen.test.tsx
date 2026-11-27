@@ -21,8 +21,8 @@ jest.mock('@/lib/stencilExport', () => {
 const SAMPLE_STENCIL: StencilResult = {
   jobId: 'job-42',
   previewUri: 'data:image/png;base64,AAAA',
-  widthPx: 384,
-  heightPx: 512,
+  widthPx: 576,
+  heightPx: 768,
   processingMs: 180,
   algorithm: 'studio_line',
 };
@@ -30,7 +30,6 @@ const SAMPLE_STENCIL: StencilResult = {
 const DEFAULT_PARAMS: StencilParams = {
   threshold: 0,
   invert: false,
-  printerWidthMm: 58,
   mode: 'studio_line',
 };
 
@@ -49,7 +48,6 @@ describe('PreviewScreen', () => {
         onChangeParams={jest.fn()}
         onCommitThreshold={jest.fn()}
         onRetake={jest.fn()}
-        onPrint={jest.fn()}
       />
     );
 
@@ -69,7 +67,6 @@ describe('PreviewScreen', () => {
         onChangeParams={onChangeParams}
         onCommitThreshold={jest.fn()}
         onRetake={jest.fn()}
-        onPrint={jest.fn()}
       />
     );
 
@@ -131,7 +128,6 @@ describe('PreviewScreen', () => {
           onChangeParams={onChangeParams}
           onCommitThreshold={jest.fn()}
           onRetake={jest.fn()}
-          onPrint={jest.fn()}
         />
       );
       expect(screen.getByText(tc.header)).toBeTruthy();
@@ -156,7 +152,6 @@ describe('PreviewScreen', () => {
         onExtractAI={onExtractAI}
         onUseOriginal={onUseOriginal}
         onRetake={jest.fn()}
-        onPrint={jest.fn()}
       />
     );
 
@@ -176,7 +171,6 @@ describe('PreviewScreen', () => {
         onExtractAI={onExtractAI}
         onUseOriginal={onUseOriginal}
         onRetake={jest.fn()}
-        onPrint={jest.fn()}
       />
     );
     expect(screen.getByText('Isolando tatuagem da pele (IA)…')).toBeTruthy();
@@ -194,7 +188,6 @@ describe('PreviewScreen', () => {
         onExtractAI={onExtractAI}
         onUseOriginal={onUseOriginal}
         onRetake={jest.fn()}
-        onPrint={jest.fn()}
       />
     );
     expect(screen.getByText('Arte isolada · IA')).toBeTruthy();
@@ -204,7 +197,7 @@ describe('PreviewScreen', () => {
     expect(onUseOriginal).toHaveBeenCalledTimes(1);
   });
 
-  it('triggers paper width, retake, print, share, download and Ajustes tools', async () => {
+  it('triggers retake, share, download and Ajustes tools without thermal printer UI', async () => {
     (stencilExport.shareStencilImage as jest.Mock).mockResolvedValue(undefined);
     (stencilExport.downloadStencilImage as jest.Mock).mockResolvedValue(
       'saved'
@@ -212,7 +205,6 @@ describe('PreviewScreen', () => {
 
     const onChangeParams = jest.fn();
     const onRetake = jest.fn();
-    const onPrint = jest.fn();
 
     await render(
       <PreviewScreen
@@ -224,15 +216,12 @@ describe('PreviewScreen', () => {
         onChangeParams={onChangeParams}
         onCommitThreshold={jest.fn()}
         onRetake={onRetake}
-        onPrint={onPrint}
       />
     );
 
-    await fireEvent.press(screen.getByText('80mm'));
-    expect(onChangeParams).toHaveBeenCalledWith({
-      ...DEFAULT_PARAMS,
-      printerWidthMm: 80,
-    });
+    expect(screen.queryByText('Imprimir')).toBeNull();
+    expect(screen.queryByText('58mm')).toBeNull();
+    expect(screen.queryByText('80mm')).toBeNull();
 
     await fireEvent.press(screen.getByText('Ajustes'));
     await fireEvent.press(screen.getByText('Inverter cores'));
@@ -266,9 +255,6 @@ describe('PreviewScreen', () => {
 
     await fireEvent.press(screen.getByText('Refazer'));
     expect(onRetake).toHaveBeenCalledTimes(1);
-
-    await fireEvent.press(screen.getByText('Imprimir'));
-    expect(onPrint).toHaveBeenCalledTimes(1);
   });
 
   it('displays error banner when downloading stencil fails', async () => {
@@ -288,7 +274,6 @@ describe('PreviewScreen', () => {
         onChangeParams={jest.fn()}
         onCommitThreshold={jest.fn()}
         onRetake={jest.fn()}
-        onPrint={jest.fn()}
       />
     );
 
@@ -302,7 +287,7 @@ describe('PreviewScreen', () => {
     });
   });
 
-  it('displays physical size in cm and ink coverage warning on thermal line modes', async () => {
+  it('displays physical size in cm and ink coverage warning on line modes', async () => {
     const onChangeParams = jest.fn();
 
     const { rerender } = await render(
@@ -314,15 +299,14 @@ describe('PreviewScreen', () => {
         onChangeParams={onChangeParams}
         onCommitThreshold={jest.fn()}
         onRetake={jest.fn()}
-        onPrint={jest.fn()}
       />
     );
 
-    expect(screen.getByText(/4,8 × 6,4 cm/)).toBeTruthy();
+    expect(screen.getByText(/7,2 × 9,6 cm/)).toBeTruthy();
     expect(screen.getByText('18% tinta · Ótimo')).toBeTruthy();
 
     await fireEvent.press(screen.getByText('Ajustes'));
-    await fireEvent.press(screen.getByText('3,4 cm'));
+    await fireEvent.press(screen.getByText('5,0 cm'));
     expect(onChangeParams).toHaveBeenCalledWith({
       ...DEFAULT_PARAMS,
       scalePct: 70,
@@ -331,7 +315,7 @@ describe('PreviewScreen', () => {
     await fireEvent.press(screen.getByLabelText('Diminuir largura em 0,5 cm'));
     expect(onChangeParams).toHaveBeenCalledWith({
       ...DEFAULT_PARAMS,
-      scalePct: 90,
+      scalePct: 93,
     });
 
     await rerender(
@@ -343,7 +327,6 @@ describe('PreviewScreen', () => {
         onChangeParams={onChangeParams}
         onCommitThreshold={jest.fn()}
         onRetake={jest.fn()}
-        onPrint={jest.fn()}
       />
     );
     expect(screen.getByText('44% tinta · Pesado')).toBeTruthy();
@@ -366,7 +349,6 @@ describe('PreviewScreen', () => {
         onChangeParams={onChangeParams}
         onCommitThreshold={jest.fn()}
         onRetake={jest.fn()}
-        onPrint={jest.fn()}
       />
     );
 
@@ -403,7 +385,7 @@ describe('PreviewScreen', () => {
       ...DEFAULT_PARAMS,
       eraseStrokes: [
         {
-          radius: Number((9.5 / 2 / 48).toFixed(5)),
+          radius: Number((9.5 / 2 / 72).toFixed(5)),
           points: [
             { x: 0.25, y: 0.25 },
             { x: 0.75, y: 0.75 },
@@ -414,7 +396,7 @@ describe('PreviewScreen', () => {
 
     const committedStrokes = [
       {
-        radius: 0.09896,
+        radius: 0.06597,
         points: [
           { x: 0.25, y: 0.25 },
           { x: 0.75, y: 0.75 },
@@ -435,7 +417,6 @@ describe('PreviewScreen', () => {
         onChangeParams={onChangeParams}
         onCommitThreshold={jest.fn()}
         onRetake={jest.fn()}
-        onPrint={jest.fn()}
       />
     );
 
@@ -457,10 +438,9 @@ describe('PreviewScreen', () => {
     expect(screen.getByText('Espelhar')).toBeTruthy();
   });
 
-  it('locks premium styles, download, share, and print in Demo tier and opens paywall', async () => {
+  it('locks premium styles, download, and share in Demo tier and opens paywall', async () => {
     const onChangeParams = jest.fn();
     const onOpenPaywall = jest.fn();
-    const onPrint = jest.fn();
 
     await render(
       <PreviewScreen
@@ -473,7 +453,6 @@ describe('PreviewScreen', () => {
         onCommitThreshold={jest.fn()}
         onOpenPaywall={onOpenPaywall}
         onRetake={jest.fn()}
-        onPrint={onPrint}
       />
     );
 
@@ -492,10 +471,6 @@ describe('PreviewScreen', () => {
     await fireEvent.press(screen.getByText('Compartilhar'));
     expect(stencilExport.shareStencilImage).not.toHaveBeenCalled();
     expect(onOpenPaywall).toHaveBeenCalledTimes(3);
-
-    await fireEvent.press(screen.getByText('Imprimir'));
-    expect(onPrint).not.toHaveBeenCalled();
-    expect(onOpenPaywall).toHaveBeenCalledTimes(4);
   });
 
   it('displays Pro HD extraction copy and HD badge, plus Pro upsell on Plus tier', async () => {
@@ -514,7 +489,6 @@ describe('PreviewScreen', () => {
         onUseOriginal={jest.fn()}
         onOpenPaywall={onOpenPaywall}
         onRetake={jest.fn()}
-        onPrint={jest.fn()}
       />
     );
 
@@ -542,7 +516,6 @@ describe('PreviewScreen', () => {
         onUseOriginal={jest.fn()}
         onOpenPaywall={onOpenPaywall}
         onRetake={jest.fn()}
-        onPrint={jest.fn()}
       />
     );
 
@@ -562,7 +535,6 @@ describe('PreviewScreen', () => {
         onUseOriginal={jest.fn()}
         onOpenPaywall={onOpenPaywall}
         onRetake={jest.fn()}
-        onPrint={jest.fn()}
       />
     );
 

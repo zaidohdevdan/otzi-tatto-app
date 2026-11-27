@@ -29,17 +29,15 @@ describe('eraserGeometry', () => {
     });
   });
 
-  it('converts tip diameter in mm to clamped normalized radius for 58mm and 80mm paper', () => {
-    // 4.8 mm diameter on 48 mm printable width -> 2.4 / 48 = 0.05
-    expect(tipMmToNormalizedRadius(4.8, 58)).toBeCloseTo(0.05, 5);
-    // Same physical tip size is a smaller fraction of 72 mm printable width (80mm paper)
-    expect(tipMmToNormalizedRadius(4.8, 80)).toBeCloseTo(2.4 / 72, 5);
+  it('converts tip diameter in mm to clamped normalized radius against standard 72 mm canvas', () => {
+    // 7.2 mm diameter on 72 mm reference width -> 3.6 / 72 = 0.05
+    expect(tipMmToNormalizedRadius(7.2)).toBeCloseTo(0.05, 5);
     // Clamps to min/max mm bounds
-    expect(tipMmToNormalizedRadius(0.1, 58)).toBe(
-      tipMmToNormalizedRadius(MIN_ERASER_TIP_MM, 58)
+    expect(tipMmToNormalizedRadius(0.1)).toBe(
+      tipMmToNormalizedRadius(MIN_ERASER_TIP_MM)
     );
-    expect(tipMmToNormalizedRadius(50, 58)).toBe(
-      tipMmToNormalizedRadius(MAX_ERASER_TIP_MM, 58)
+    expect(tipMmToNormalizedRadius(50)).toBe(
+      tipMmToNormalizedRadius(MAX_ERASER_TIP_MM)
     );
   });
 

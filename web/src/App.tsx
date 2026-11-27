@@ -1,0 +1,710 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Toaster, toast } from 'sonner';
+import { AuthDrawer, AuthMode } from '@/features/auth/AuthDrawer';
+import { HomeCapture } from '@/features/capture/HomeCapture';
+import { PaywallDrawer } from '@/features/paywall/PaywallDrawer';
+import { SacDrawer } from '@/features/sac/SacDrawer';
+import { StencilStudio } from '@/features/studio/StencilStudio';
+import { prepareCapturedFile } from '@/lib/capture';
+import {
+  buildSampleFile,
+  STUDIO_DEMO_SAMPLES,
+  StudioDemoSample,
+} from '@/lib/demoSamples';
+import {
+  DEFAULT_DEMO_PLAN,
+  deleteAccount,
+  extractTattooWithAI,
+  fetchMe,
+  fetchPlan,
+  generateStencil,
+  loginAccount,
+  logoutAccount,
+  registerAccount,
+  removeBackgroundWithAI,
+  reprocessStencil,
+  StencilApiError,
+  subscribePlan,
+  syncBilling,
+} from '@/lib/stencilApi';
+import {
+  AppRoute,
+  AuthUser,
+  CapturedImage,
+  PlanStatus,
+  PlanTier,
+  StencilParams,
+  StencilResult,
+} from '@/lib/types';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+const DEFAULT_PARAMS: StencilParams = {
+  threshold: 0,
+  invert: false,
+  mode: 'studio_line',
+  rotateDeg: 0,
+  removeBg: false,
+  scalePct: 100,
+  strokeWidth: 0,
+  crop: null,
+  mirror: false,
+  eraseStrokes: [],
+};
+
+export function App() {
+  const [route, setRoute] = useState<AppRoute>('home');
+  const [captured, setCaptured] = useState<CapturedImage | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const [captureError, setCaptureError] = useState<string | null>(null);
+
+  const [params, setParams] = useState<StencilParams>(DEFAULT_PARAMS);
+  const [stencil, setStencil] = useState<StencilResult | null>(null);
+  const [originalJobId, setOriginalJobId] = useState<string | null>(null);
+  const [aiJobId, setAiJobId] = useState<string | null>(null);
+  const [bgJobId, setBgJobId] = useState<string | null>(null);
+  const [processing, setProcessing] = useState(false);
+  const [aiExtracting, setAiExtracting] = useState(false);
+  const [aiTask, setAiTask] = useState<'extract' | 'remove_bg' | null>(null);
+  const [studioError, setStudioError] = useState<string | null>(null);
+
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [plan, setPlan] = useState<PlanStatus>(DEFAULT_DEMO_PLAN);
+
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<AuthMode>('login');
+  const [authReason, setAuthReason] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+
+  const [paywallOpen, setPaywallOpen] = useState(false);
+  const [paywallReason, setPaywallReason] = useState<string | null>(null);
+  const [subscribing, setSubscribing] = useState(false);
+  const [pendingTier, setPendingTier] = useState<PlanTier | null>(null);
+
+  const [sacOpen, setSacOpen] = useState(false);
+  const [syncingBilling, setSyncingBilling] = useState(false);
+  const [installEvent, setInstallEvent] =
+    useState<BeforeInstallPromptEvent | null>(null);
+
+  const reqSeqRef = useRef(0);
+  const activeStencilUrlRef = useRef<string | null>(null);
+
+  // Hydrate authenticated HttpOnly cookie session + plan status on boot.
+  useEffect(() => {
+    let mounted = true;
+    void (async () => {
+      try {
+        const me = await fetchMe();
+        if (!mounted) return;
+        if (me) {
+          setUser(me.user);
+          setPlan(me.plan);
+          return;
+        }
+      } catch {
+        // Fallback cleanly to guest Demo plan.
+      }
+      const guestPlan = await fetchPlan();
+      if (mounted) setPlan(guestPlan);
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Capture PWA install availability for standalone install pill.
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallEvent(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    return () =>
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+  }, []);
+
+  // Revoke previous stencil ObjectURLs cleanly to prevent memory leaks.
+  const setStencilSafe = useCallback((next: StencilResult | null) => {
+    if (
+      activeStencilUrlRef.current &&
+      activeStencilUrlRef.current !== next?.previewUrl
+    ) {
+      URL.revokeObjectURL(activeStencilUrlRef.current);
+    }
+    activeStencilUrlRef.current = next?.previewUrl ?? null;
+    setStencil(next);
+  }, []);
+
+  const runInitial = useCallback(
+    async (img: CapturedImage, nextParams: StencilParams) => {
+      const seq = ++reqSeqRef.current;
+      setProcessing(true);
+      setAiExtracting(false);
+      setStudioError(null);
+      try {
+        const res = await generateStencil(img, nextParams);
+        if (seq !== reqSeqRef.current) {
+          URL.revokeObjectURL(res.previewUrl);
+          return;
+        }
+        setOriginalJobId(res.jobId);
+        setAiJobId(null);
+        setBgJobId(null);
+        setStencilSafe(res);
+      } catch (err: unknown) {
+        if (seq !== reqSeqRef.current) return;
+        setStudioError(
+          err instanceof StencilApiError
+            ? err.message
+            : 'Erro ao preparar o decalque.'
+        );
+      } finally {
+        if (seq === reqSeqRef.current) setProcessing(false);
+      }
+    },
+    [setStencilSafe]
+  );
+
+  const runReprocess = useCallback(
+    async (
+      nextParams: StencilParams,
+      overrideTarget?: {
+        jobId: string;
+        isAi: boolean;
+        bgRemoved?: boolean;
+        aiProvider?: string;
+      }
+    ) => {
+      if (!captured) return;
+      if (!stencil) {
+        await runInitial(captured, nextParams);
+        return;
+      }
+
+      const targetJobId = overrideTarget?.jobId ?? stencil.jobId;
+      const targetIsAi = overrideTarget?.isAi ?? Boolean(stencil.aiExtracted);
+      const targetBgRemoved =
+        overrideTarget?.bgRemoved ?? Boolean(stencil.bgRemoved);
+      const targetProvider = overrideTarget?.aiProvider ?? stencil.aiProvider;
+      const seq = ++reqSeqRef.current;
+      setProcessing(true);
+      setAiExtracting(false);
+      setAiTask(null);
+      setStudioError(null);
+
+      try {
+        const res = await reprocessStencil(targetJobId, captured, nextParams);
+        if (seq !== reqSeqRef.current) {
+          URL.revokeObjectURL(res.previewUrl);
+          return;
+        }
+        setStencilSafe({
+          ...res,
+          aiExtracted: targetIsAi,
+          ...(targetBgRemoved ? { bgRemoved: true } : {}),
+          ...(targetIsAi && res.hdExtracted === undefined && stencil.hdExtracted
+            ? { hdExtracted: true }
+            : {}),
+          ...(targetIsAi && targetProvider
+            ? { aiProvider: targetProvider }
+            : {}),
+        });
+      } catch (err: unknown) {
+        if (seq !== reqSeqRef.current) return;
+        setStudioError(
+          err instanceof StencilApiError
+            ? err.message
+            : 'Erro ao atualizar o decalque.'
+        );
+      } finally {
+        if (seq === reqSeqRef.current) setProcessing(false);
+      }
+    },
+    [captured, stencil, runInitial, setStencilSafe]
+  );
+
+  const handleSelectFile = useCallback(
+    async (
+      file: File,
+      initialMode: StencilParams['mode'] = DEFAULT_PARAMS.mode
+    ) => {
+      setCapturing(true);
+      setCaptureError(null);
+      const nextParams: StencilParams = {
+        ...DEFAULT_PARAMS,
+        mode: initialMode,
+      };
+      try {
+        const nextImg = await prepareCapturedFile(file);
+        if (captured?.previewUrl) {
+          URL.revokeObjectURL(captured.previewUrl);
+        }
+        setCaptured(nextImg);
+        setParams(nextParams);
+        setStencilSafe(null);
+        setOriginalJobId(null);
+        setAiJobId(null);
+        setBgJobId(null);
+        setRoute('studio');
+        void runInitial(nextImg, nextParams);
+      } catch (err: unknown) {
+        const msg =
+          err instanceof StencilApiError
+            ? err.message
+            : 'Não foi possível carregar essa imagem.';
+        setCaptureError(msg);
+        toast.error(msg);
+      } finally {
+        setCapturing(false);
+      }
+    },
+    [captured?.previewUrl, runInitial, setStencilSafe]
+  );
+
+  const handleSelectSample = useCallback(
+    async (sample: StudioDemoSample) => {
+      setCapturing(true);
+      setCaptureError(null);
+      try {
+        const file = await buildSampleFile(sample.id);
+        await handleSelectFile(file, sample.recommendedMode);
+      } catch {
+        setCapturing(false);
+        toast.error('Não foi possível abrir o exemplo no estúdio.');
+      }
+    },
+    [handleSelectFile]
+  );
+
+  const handleChangeParams = useCallback(
+    (next: StencilParams) => {
+      const geometryChanged =
+        next.rotateDeg !== params.rotateDeg ||
+        next.crop !== params.crop ||
+        next.mirror !== params.mirror ||
+        next.scalePct !== params.scalePct;
+
+      if (
+        !stencil?.aiExtracted &&
+        (next.rotateDeg !== params.rotateDeg || next.crop !== params.crop)
+      ) {
+        if (aiJobId) setAiJobId(null);
+        if (bgJobId) setBgJobId(null);
+      }
+
+      const resolved: StencilParams =
+        geometryChanged && next.eraseStrokes.length > 0
+          ? { ...next, eraseStrokes: [] }
+          : next;
+
+      setParams(resolved);
+      void runReprocess(resolved);
+    },
+    [params, stencil?.aiExtracted, aiJobId, bgJobId, runReprocess]
+  );
+
+  const handleCommitThreshold = useCallback(
+    (threshold: number) => {
+      const next = { ...params, threshold };
+      setParams(next);
+      void runReprocess(next);
+    },
+    [params, runReprocess]
+  );
+
+  const openAuth = useCallback((mode: AuthMode = 'login', reason?: string) => {
+    setAuthMode(mode);
+    setAuthReason(reason ?? null);
+    setAuthError(null);
+    setAuthOpen(true);
+  }, []);
+
+  const openPaywall = useCallback((reason?: string) => {
+    setPaywallReason(reason ?? null);
+    setPaywallOpen(true);
+  }, []);
+
+  const runAIOperation = useCallback(
+    async (kind: 'extract' | 'remove_bg') => {
+      if (!captured || !stencil) return;
+      if (!user) {
+        openAuth(
+          'register',
+          kind === 'remove_bg'
+            ? 'Crie uma conta gratuita ou entre para remover o fundo com IA.'
+            : 'Crie uma conta gratuita ou entre para extrair a arte da pele com IA.'
+        );
+        return;
+      }
+
+      const nextAiParams: StencilParams = {
+        ...params,
+        removeBg: false,
+        rotateDeg: 0,
+        crop: null,
+        eraseStrokes: [],
+      };
+      const cachedJobId = kind === 'remove_bg' ? bgJobId : aiJobId;
+      if (cachedJobId) {
+        setParams(nextAiParams);
+        await runReprocess(nextAiParams, {
+          jobId: cachedJobId,
+          isAi: true,
+          bgRemoved: kind === 'remove_bg',
+          aiProvider: stencil.aiProvider,
+        });
+        return;
+      }
+
+      const sourceJobId = originalJobId ?? stencil.jobId;
+      const seq = ++reqSeqRef.current;
+      setProcessing(true);
+      setAiExtracting(true);
+      setAiTask(kind);
+      setStudioError(null);
+
+      try {
+        const res =
+          kind === 'remove_bg'
+            ? await removeBackgroundWithAI(sourceJobId, captured, params)
+            : await extractTattooWithAI(sourceJobId, captured, params);
+        if (seq !== reqSeqRef.current) {
+          URL.revokeObjectURL(res.previewUrl);
+          return;
+        }
+        if (kind === 'remove_bg') {
+          setBgJobId(res.jobId);
+          toast.success('Fundo removido com IA.');
+        } else {
+          setAiJobId(res.jobId);
+          toast.success('Arte isolada da pele com sucesso.');
+        }
+        setParams(nextAiParams);
+        setStencilSafe({
+          ...res,
+          aiExtracted: true,
+          ...(kind === 'remove_bg' ? { bgRemoved: true } : {}),
+        });
+        void fetchPlan().then((updated) => setPlan(updated));
+      } catch (err: unknown) {
+        if (seq !== reqSeqRef.current) return;
+        if (err instanceof StencilApiError && err.status === 401) {
+          setUser(null);
+          openAuth(
+            'login',
+            'Sua sessão expirou. Entre novamente para usar os recursos de IA.'
+          );
+          return;
+        }
+        if (err instanceof StencilApiError && err.status === 402) {
+          openPaywall(err.message);
+          return;
+        }
+        setStudioError(
+          err instanceof StencilApiError
+            ? err.message
+            : kind === 'remove_bg'
+              ? 'Erro ao remover o fundo com IA.'
+              : 'Erro ao extrair o desenho com IA.'
+        );
+      } finally {
+        if (seq === reqSeqRef.current) {
+          setProcessing(false);
+          setAiExtracting(false);
+          setAiTask(null);
+        }
+      }
+    },
+    [
+      captured,
+      stencil,
+      user,
+      params,
+      aiJobId,
+      bgJobId,
+      originalJobId,
+      openAuth,
+      openPaywall,
+      runReprocess,
+      setStencilSafe,
+    ]
+  );
+
+  const handleUseOriginal = useCallback(async () => {
+    if (!captured || !originalJobId) return;
+    const nextOrig = { ...params, eraseStrokes: [] };
+    setParams(nextOrig);
+    await runReprocess(nextOrig, {
+      jobId: originalJobId,
+      isAi: false,
+      bgRemoved: false,
+    });
+  }, [captured, originalJobId, params, runReprocess]);
+
+  const handleRetake = useCallback(() => {
+    reqSeqRef.current += 1;
+    setProcessing(false);
+    setAiExtracting(false);
+    setAiTask(null);
+    if (captured?.previewUrl) URL.revokeObjectURL(captured.previewUrl);
+    setCaptured(null);
+    setStencilSafe(null);
+    setOriginalJobId(null);
+    setAiJobId(null);
+    setBgJobId(null);
+    setStudioError(null);
+    setRoute('home');
+  }, [captured?.previewUrl, setStencilSafe]);
+
+  const completeAuth = useCallback(
+    async (call: Promise<{ user: AuthUser; plan: PlanStatus }>) => {
+      setAuthLoading(true);
+      setAuthError(null);
+      try {
+        const res = await call;
+        setUser(res.user);
+        setPlan(res.plan);
+        setAuthReason(null);
+        setAuthOpen(false);
+        toast.success(`Bem-vindo, ${res.user.name.split(/\s+/)[0]}!`);
+
+        if (pendingTier && pendingTier !== 'demo') {
+          const requested = pendingTier;
+          setPendingTier(null);
+          const nextPlan = await subscribePlan(requested);
+          setPlan(nextPlan);
+          setPaywallOpen(false);
+          if (route === 'studio' && captured && stencil) {
+            void runReprocess(params);
+          }
+          return;
+        }
+
+        if (
+          route === 'studio' &&
+          !res.plan.entitlements.watermark &&
+          captured &&
+          stencil
+        ) {
+          void runReprocess(params);
+        }
+      } catch (err: unknown) {
+        setAuthError(
+          err instanceof StencilApiError
+            ? err.message
+            : 'Não foi possível autenticar.'
+        );
+      } finally {
+        setAuthLoading(false);
+      }
+    },
+    [pendingTier, route, captured, stencil, params, runReprocess]
+  );
+
+  const handleSelectTier = useCallback(
+    async (tier: PlanTier) => {
+      if (tier !== 'demo' && !user) {
+        setPendingTier(tier);
+        setPaywallOpen(false);
+        openAuth(
+          'register',
+          `Crie uma conta ou entre para ativar o plano ${tier.toUpperCase()}.`
+        );
+        return;
+      }
+      setSubscribing(true);
+      try {
+        const nextPlan = await subscribePlan(tier);
+        setPlan(nextPlan);
+        setPaywallOpen(false);
+        toast.success(`Plano ${nextPlan.entitlements.label} ativado.`);
+        if (route === 'studio' && captured && stencil) {
+          void runReprocess(params);
+        }
+      } catch (err: unknown) {
+        toast.error(
+          err instanceof StencilApiError
+            ? err.message
+            : 'Não foi possível atualizar a assinatura.'
+        );
+      } finally {
+        setSubscribing(false);
+      }
+    },
+    [user, openAuth, route, captured, stencil, params, runReprocess]
+  );
+
+  const handleSyncBilling = useCallback(async () => {
+    setSyncingBilling(true);
+    try {
+      const synced = await syncBilling();
+      setPlan(synced);
+      toast.success(
+        synced.tier !== 'demo'
+          ? `Assinatura ${synced.entitlements.label} confirmada.`
+          : 'Verificado: conta no plano Demo.'
+      );
+      if (route === 'studio' && captured && stencil) {
+        void runReprocess(params);
+      }
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof StencilApiError
+          ? err.message
+          : 'Não foi possível verificar o pagamento.'
+      );
+    } finally {
+      setSyncingBilling(false);
+    }
+  }, [route, captured, stencil, params, runReprocess]);
+
+  const handleLogout = useCallback(async () => {
+    await logoutAccount();
+    setUser(null);
+    setPendingTier(null);
+    setPlan(DEFAULT_DEMO_PLAN);
+    setAuthOpen(false);
+    toast.message('Sessão encerrada com segurança.');
+    if (route === 'studio') {
+      handleRetake();
+    }
+  }, [route, handleRetake]);
+
+  const handleDeleteAccount = useCallback(async () => {
+    try {
+      await deleteAccount();
+      setUser(null);
+      setPlan(DEFAULT_DEMO_PLAN);
+      setAuthOpen(false);
+      toast.success('Conta e dados excluídos permanentemente.');
+      if (route === 'studio') {
+        handleRetake();
+      }
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof StencilApiError
+          ? err.message
+          : 'Não foi possível excluir a conta.'
+      );
+    }
+  }, [route, handleRetake]);
+
+  return (
+    <>
+      <Toaster
+        theme="dark"
+        position="top-center"
+        richColors
+        toastOptions={{
+          style: {
+            background: '#141217',
+            border: '1px solid rgba(255,255,255,0.1)',
+            color: '#faf7f2',
+          },
+        }}
+      />
+
+      {route === 'studio' && captured ? (
+        <StencilStudio
+          originalUrl={captured.previewUrl}
+          stencil={stencil}
+          params={params}
+          loading={processing}
+          aiExtracting={aiExtracting}
+          aiTask={aiTask}
+          hasAiCache={Boolean(aiJobId)}
+          hasBgCache={Boolean(bgJobId)}
+          planTier={plan.tier}
+          plan={plan}
+          user={user}
+          error={studioError}
+          onChangeParams={handleChangeParams}
+          onCommitThreshold={handleCommitThreshold}
+          onExtractAI={() => void runAIOperation('extract')}
+          onRemoveBgAI={() => void runAIOperation('remove_bg')}
+          onUseOriginal={() => void handleUseOriginal()}
+          onOpenPaywall={openPaywall}
+          onOpenAuth={() => openAuth('login')}
+          onOpenSac={() => setSacOpen(true)}
+          onRetake={handleRetake}
+        />
+      ) : (
+        <HomeCapture
+          planTier={plan.tier}
+          user={user}
+          capturing={capturing}
+          error={captureError}
+          canInstallPwa={Boolean(installEvent)}
+          onInstallPwa={() => {
+            if (!installEvent) return;
+            void installEvent.prompt().then(() => setInstallEvent(null));
+          }}
+          onOpenAuth={() => openAuth('login')}
+          onOpenPaywall={() => openPaywall()}
+          onOpenSac={() => setSacOpen(true)}
+          onSelectFile={(f) => void handleSelectFile(f)}
+          onSelectSample={(sample) => void handleSelectSample(sample)}
+        />
+      )}
+
+      <AuthDrawer
+        open={authOpen}
+        onOpenChange={setAuthOpen}
+        initialMode={authMode}
+        reason={authReason}
+        loading={authLoading}
+        error={authError}
+        user={user}
+        plan={plan}
+        onLogin={(input) => void completeAuth(loginAccount(input))}
+        onRegister={(input) => void completeAuth(registerAccount(input))}
+        onLogout={() => void handleLogout()}
+        onSyncBilling={() => void handleSyncBilling()}
+        onDeleteAccount={() => void handleDeleteAccount()}
+      />
+
+      <PaywallDrawer
+        open={paywallOpen}
+        onOpenChange={setPaywallOpen}
+        plan={plan}
+        user={user}
+        reason={paywallReason}
+        loading={subscribing}
+        restoring={syncingBilling}
+        onSelectTier={(t) => void handleSelectTier(t)}
+        onSyncBilling={() => void handleSyncBilling()}
+        onOpenAuth={() => {
+          setPaywallOpen(false);
+          openAuth('login');
+        }}
+        onTrySample={
+          route === 'home'
+            ? () => {
+                setPaywallOpen(false);
+                void handleSelectSample(STUDIO_DEMO_SAMPLES[0]);
+              }
+            : undefined
+        }
+      />
+
+      <SacDrawer
+        open={sacOpen}
+        onOpenChange={setSacOpen}
+        user={user}
+        plan={plan}
+        syncing={syncingBilling}
+        onSyncBilling={() => void handleSyncBilling()}
+        onOpenAuth={() => {
+          setSacOpen(false);
+          openAuth('login');
+        }}
+      />
+    </>
+  );
+}
+
+export default App;
