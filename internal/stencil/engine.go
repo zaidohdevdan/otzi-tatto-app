@@ -90,12 +90,20 @@ func decodeCappedOriented(r io.Reader) (image.Image, error) {
 // prepareTone runs edge-preserving smoothing and the tonal normalization that suits
 // the detected source kind. It returns the toned buffer and the smoothed+normalized
 // buffer used for classification.
-func prepareTone(gray *GrayBuffer, kind SourceKind) *GrayBuffer {
+func prepareTone(gray *GrayBuffer, kind SourceKind, hd bool) *GrayBuffer {
 	if kind == SourcePhoto {
-		smooth := BilateralGray(gray, 2, 1.6, 24)
+		spatial, rangeSigma := 1.6, 24.0
+		if hd {
+			spatial, rangeSigma = 1.4, 20.0
+		}
+		smooth := BilateralGray(gray, 2, spatial, rangeSigma)
 		return CLAHE(smooth, 8, 8, 2.0)
 	}
-	smooth := BilateralGray(gray, 2, 1.4, 16)
+	spatial, rangeSigma := 1.4, 16.0
+	if hd {
+		spatial, rangeSigma = 1.2, 14.0
+	}
+	smooth := BilateralGray(gray, 2, spatial, rangeSigma)
 	return NormalizeIllumination(smooth)
 }
 
@@ -106,8 +114,12 @@ func prepareFromImage(ctx context.Context, src image.Image, params Params) (*Pre
 	}
 	edited = ApplyCrop(edited, params.Crop)
 
+	workScale := WorkScale
+	if params.HDMode {
+		workScale = 3
+	}
 	targetWidth := WidthForPaperMM(params.PrinterWidthMM)
-	work := ResizeAndScale(edited, targetWidth*WorkScale, params.ScalePct)
+	work := ResizeAndScale(edited, targetWidth*workScale, params.ScalePct)
 	origWork := work
 	if params.RemoveBg {
 		work = RemoveBorderBackground(work)
@@ -118,17 +130,25 @@ func prepareFromImage(ctx context.Context, src image.Image, params Params) (*Pre
 
 	// Classify on a lightly smoothed, illumination-normalized luminance buffer.
 	lum := ToGrayscale(work)
-	smoothLum := BilateralGray(lum, 2, 1.4, 16)
+	spatial, rangeSigma := 1.4, 16.0
+	if params.HDMode {
+		spatial, rangeSigma = 1.2, 14.0
+	}
+	smoothLum := BilateralGray(lum, 2, spatial, rangeSigma)
 	normLum := NormalizeIllumination(smoothLum)
 	kind := DetectSourceKind(work, normLum)
 
 	var gray2 *GrayBuffer
 	if kind == SourcePhoto {
-		gray2 = CLAHE(BilateralGray(lum, 2, 1.6, 24), 8, 8, 2.0)
+		pSpatial, pRange := 1.6, 24.0
+		if params.HDMode {
+			pSpatial, pRange = 1.4, 20.0
+		}
+		gray2 = CLAHE(BilateralGray(lum, 2, pSpatial, pRange), 8, 8, 2.0)
 	} else {
 		gray2 = normLum
 	}
-	line2 := prepareTone(ToValueGrayscale(work), kind)
+	line2 := prepareTone(ToValueGrayscale(work), kind, params.HDMode)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -187,6 +207,10 @@ func prepareFromImage(ctx context.Context, src image.Image, params Params) (*Pre
 
 	enhanced := EnhanceStrokes(gray1)
 	lineEnhanced := EnhanceStrokes(line1)
+	if params.HDMode {
+		enhanced = EnhanceStrokes(enhanced)
+		lineEnhanced = EnhanceStrokes(lineEnhanced)
+	}
 
 	scalePct := params.ScalePct
 	if scalePct <= 0 {
@@ -214,6 +238,7 @@ func prepareFromImage(ctx context.Context, src image.Image, params Params) (*Pre
 		RotateDeg: ((params.RotateDeg % 360) + 360) % 360,
 		RemoveBg:  params.RemoveBg,
 		ScalePct:  scalePct,
+		HDMode:    params.HDMode,
 		Crop:      cropCopy,
 	}, nil
 }
@@ -270,7 +295,7 @@ func needsRePrepare(prep *PreparedImage, p Params) bool {
 	if prep.WidthPx != 0 && targetWidth != prep.WidthPx {
 		return true
 	}
-	if rot != prep.RotateDeg || p.RemoveBg != prep.RemoveBg || scalePct != prep.ScalePct {
+	if rot != prep.RotateDeg || p.RemoveBg != prep.RemoveBg || scalePct != prep.ScalePct || p.HDMode != prep.HDMode {
 		return true
 	}
 	if (p.Crop == nil) != (prep.Crop == nil) {

@@ -31,6 +31,7 @@ import {
   fetchPlan,
   generateStencil,
   loginAccount,
+  logoutAccount,
   registerAccount,
   reprocessStencil,
   setAuthToken,
@@ -200,6 +201,11 @@ export default function App() {
         setStencil({
           ...result,
           aiExtracted: targetIsAi,
+          ...(targetIsAi &&
+          result.hdExtracted === undefined &&
+          stencil.hdExtracted
+            ? { hdExtracted: true }
+            : {}),
           ...(targetIsAi && targetAiProvider
             ? { aiProvider: targetAiProvider }
             : {}),
@@ -565,6 +571,7 @@ export default function App() {
   ]);
 
   const handleLogout = useCallback(async () => {
+    await logoutAccount();
     setAuthToken(null);
     setUser(null);
     setPendingTier(null);

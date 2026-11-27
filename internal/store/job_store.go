@@ -13,6 +13,7 @@ import (
 const DefaultMaxBytes = 512 << 20
 
 type entry struct {
+	ownerKey  string
 	prepared  *stencil.PreparedImage
 	bytes     int
 	createdAt time.Time
@@ -58,6 +59,11 @@ func (s *JobStore) SetMaxBytes(n int) {
 
 // Save stores a PreparedImage and returns its generated jobId.
 func (s *JobStore) Save(prep *stencil.PreparedImage) string {
+	return s.SaveForOwner("", prep)
+}
+
+// SaveForOwner stores a PreparedImage bound to ownerKey (e.g. "user:<id>" or "anon:<id>").
+func (s *JobStore) SaveForOwner(ownerKey string, prep *stencil.PreparedImage) string {
 	id := newJobID()
 	now := time.Now()
 	size := prep.ApproxBytes()
@@ -71,6 +77,7 @@ func (s *JobStore) Save(prep *stencil.PreparedImage) string {
 	}
 
 	s.items[id] = entry{
+		ownerKey:  ownerKey,
 		prepared:  prep,
 		bytes:     size,
 		createdAt: now,
@@ -82,6 +89,11 @@ func (s *JobStore) Save(prep *stencil.PreparedImage) string {
 
 // Get retrieves a PreparedImage by jobId if it exists and has not expired.
 func (s *JobStore) Get(jobID string) (*stencil.PreparedImage, bool) {
+	return s.GetForOwner(jobID)
+}
+
+// GetForOwner retrieves a PreparedImage by jobId only when unscoped or owned by one of allowedOwners.
+func (s *JobStore) GetForOwner(jobID string, allowedOwners ...string) (*stencil.PreparedImage, bool) {
 	now := time.Now()
 
 	s.mu.RLock()
@@ -90,7 +102,34 @@ func (s *JobStore) Get(jobID string) (*stencil.PreparedImage, bool) {
 	if !ok || now.After(item.expiresAt) {
 		return nil, false
 	}
+	if item.ownerKey != "" {
+		matched := false
+		for _, allowed := range allowedOwners {
+			if allowed != "" && allowed == item.ownerKey {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, false
+		}
+	}
 	return item.prepared, true
+}
+
+// DeleteByOwner purges all cached jobs belonging to ownerKey from memory.
+func (s *JobStore) DeleteByOwner(ownerKey string) {
+	if s == nil || ownerKey == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.items {
+		if v.ownerKey == ownerKey {
+			s.totalBytes -= v.bytes
+			delete(s.items, k)
+		}
+	}
 }
 
 // Stats returns the number of cached jobs and their approximate retained bytes.
@@ -124,7 +163,7 @@ func (s *JobStore) evictOldestLocked() {
 }
 
 func newJobID() string {
-	var b [8]byte
+	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return hex.EncodeToString([]byte(time.Now().Format("150405.000")))
 	}

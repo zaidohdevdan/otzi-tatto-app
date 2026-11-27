@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -29,8 +30,13 @@ func main() {
 		port = "8080"
 	}
 
+	envName := strings.ToLower(strings.TrimSpace(os.Getenv("OTZI_ENV")))
+	if envName == "" {
+		envName = "development"
+	}
 	jwtSecret := []byte(os.Getenv("OTZI_JWT_SECRET"))
 	databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	allowedOrigins := strings.TrimSpace(os.Getenv("ALLOWED_ORIGINS"))
 
 	var (
 		authSvc     *auth.Service
@@ -91,6 +97,9 @@ func main() {
 	jobs := store.NewJobStore(jobTTL, jobCap)
 	extractor := ai.NewFromEnv()
 	billingSvc := billing.NewServiceFromEnv(planStore)
+	if err := validateProductionConfig(envName, jwtSecret, databaseURL, allowedOrigins, billingSvc); err != nil {
+		log.Fatalf("[SERVER] production security check failed: %v", err)
+	}
 	handler := httpapi.NewServerWithDeps(httpapi.ServerConfig{
 		Jobs:        jobs,
 		Extractor:   extractor,
@@ -151,4 +160,26 @@ func main() {
 		log.Printf("[SERVER] graceful shutdown error: %v", err)
 	}
 	log.Printf("[SERVER] Servidor encerrado.")
+}
+
+func validateProductionConfig(envName string, jwtSecret []byte, databaseURL, allowedOrigins string, billingSvc *billing.Service) error {
+	if !strings.EqualFold(strings.TrimSpace(envName), "production") {
+		return nil
+	}
+	if len(jwtSecret) < 32 {
+		return fmt.Errorf("OTZI_JWT_SECRET must be at least 32 bytes in production")
+	}
+	if strings.TrimSpace(allowedOrigins) == "" {
+		return fmt.Errorf("ALLOWED_ORIGINS must be configured in production")
+	}
+	if strings.TrimSpace(databaseURL) == "" {
+		return fmt.Errorf("DATABASE_URL must be configured in production")
+	}
+	if strings.Contains(strings.ToLower(databaseURL), "sslmode=disable") {
+		return fmt.Errorf("DATABASE_URL cannot use sslmode=disable in production")
+	}
+	if billingSvc == nil || !billingSvc.IsLive() || !billingSvc.HasWebhookSecret() {
+		return fmt.Errorf("OTZI_BILLING_MODE=revenuecat and OTZI_REVENUECAT_WEBHOOK_AUTH are required in production")
+	}
+	return nil
 }

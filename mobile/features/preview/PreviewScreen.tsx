@@ -573,7 +573,11 @@ export function PreviewScreen({
               {stencil.aiExtracted ? (
                 <Badge
                   variant="accent"
-                  label="Arte isolada · IA"
+                  label={
+                    stencil.hdExtracted
+                      ? 'Arte isolada · IA HD Pro'
+                      : 'Arte isolada · IA'
+                  }
                   className="px-2 py-0.5"
                 />
               ) : null}
@@ -798,7 +802,9 @@ export function PreviewScreen({
               <View className="flex-row items-center gap-2">
                 <Sparkles size={15} color="#34d399" />
                 <Text className="font-sans-semibold text-xs text-emerald-200">
-                  Arte isolada da pele
+                  {stencil.hdExtracted
+                    ? 'Arte isolada em HD Pro'
+                    : 'Arte isolada da pele'}
                 </Text>
               </View>
               <Pressable
@@ -814,32 +820,58 @@ export function PreviewScreen({
               </Pressable>
             </View>
           ) : (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Extrair arte da pele com IA"
-              disabled={!stencil || loading}
-              onPress={onExtractAI}
-              className="flex-row items-center justify-between rounded-xl border border-orange-500/50 bg-[#18120e] px-3.5 py-2.5 active:opacity-80 disabled:opacity-40"
-            >
-              <View className="flex-1 flex-row items-center gap-2.5 pr-2">
-                <View className="h-7 w-7 items-center justify-center rounded-lg border border-orange-500/40 bg-orange-950/60">
-                  <Sparkles size={15} color="#fb923c" />
+            <View className="gap-1.5">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Extrair arte da pele com IA"
+                disabled={!stencil || loading}
+                onPress={onExtractAI}
+                className="flex-row items-center justify-between rounded-xl border border-orange-500/50 bg-[#18120e] px-3.5 py-2.5 active:opacity-80 disabled:opacity-40"
+              >
+                <View className="flex-1 flex-row items-center gap-2.5 pr-2">
+                  <View className="h-7 w-7 items-center justify-center rounded-lg border border-orange-500/40 bg-orange-950/60">
+                    <Sparkles size={15} color="#fb923c" />
+                  </View>
+                  <View className="flex-1">
+                    <Text className="font-sans-semibold text-xs text-[#faf7f2]">
+                      {planTier === 'pro'
+                        ? 'Extrair arte da pele (IA HD Pro)'
+                        : 'Extrair arte da pele (IA)'}
+                    </Text>
+                    <Text className="font-sans text-[10px] text-zinc-400">
+                      {planTier === 'pro'
+                        ? 'Reconstrução 2D HD · 3× superamostragem de estúdio'
+                        : 'Remove pele, roupas e fundo no padrão estúdio'}
+                    </Text>
+                  </View>
                 </View>
-                <View className="flex-1">
-                  <Text className="font-sans-semibold text-xs text-[#faf7f2]">
-                    Extrair arte da pele (IA)
-                  </Text>
-                  <Text className="font-sans text-[10px] text-zinc-400">
-                    Remove pele, roupas e fundo no padrão estúdio
+                <View className="rounded-md border border-orange-500/40 bg-orange-600/20 px-2.5 py-1">
+                  <Text className="font-sans-bold text-[10px] uppercase tracking-wider text-orange-300">
+                    {hasAiCache
+                      ? 'Instantâneo'
+                      : planTier === 'pro'
+                        ? 'HD Pro'
+                        : 'Isolar'}
                   </Text>
                 </View>
-              </View>
-              <View className="rounded-md border border-orange-500/40 bg-orange-600/20 px-2.5 py-1">
-                <Text className="font-sans-bold text-[10px] uppercase tracking-wider text-orange-300">
-                  {hasAiCache ? 'Instantâneo' : 'Isolar'}
-                </Text>
-              </View>
-            </Pressable>
+              </Pressable>
+              {planTier !== 'pro' && onOpenPaywall ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Desbloquear IA HD no plano Pro"
+                  onPress={() =>
+                    onOpenPaywall(
+                      'Extração HD Estúdio IA com 3× superamostragem e reconstrução 2D é exclusiva do plano Pro.'
+                    )
+                  }
+                  className="self-end px-1 active:opacity-80"
+                >
+                  <Text className="font-sans-medium text-[11px] text-orange-300">
+                    Desbloquear IA HD no plano Pro →
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
           )}
         </View>
       ) : null}

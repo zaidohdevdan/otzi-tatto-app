@@ -78,6 +78,8 @@ type Params struct {
 	Paper Paper
 	// Mirror flips the final stencil horizontally.
 	Mirror bool
+	// HDMode enables 3x supersampling and fine micro-line enhancement (Pro tier).
+	HDMode bool
 	// EraseStrokes applies deterministic freehand eraser strokes after mirroring.
 	EraseStrokes []EraseStroke
 }
@@ -126,6 +128,7 @@ type PreparedImage struct {
 	RotateDeg int
 	RemoveBg  bool
 	ScalePct  int
+	HDMode    bool
 	Crop      *CropRect
 }
 

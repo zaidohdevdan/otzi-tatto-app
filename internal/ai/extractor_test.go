@@ -178,9 +178,9 @@ func TestExtractGeminiHeaderAndInlineData(t *testing.T) {
 		t.Fatalf("NewClient failed: %v", err)
 	}
 
-	outImg, provider, err := client.ExtractTattoo(context.Background(), makeTestImage(64, 64))
+	outImg, provider, err := client.(HDTattooExtractor).ExtractTattooWithOptions(context.Background(), makeTestImage(64, 64), ExtractOptions{HD: true})
 	if err != nil {
-		t.Fatalf("ExtractTattoo failed: %v", err)
+		t.Fatalf("ExtractTattooWithOptions(HD: true) failed: %v", err)
 	}
 	if provider != "gemini" {
 		t.Fatalf("expected provider=gemini, got %q", provider)
@@ -449,33 +449,55 @@ func makeVisionSceneImage(w, h int) image.Image {
 }
 
 func TestExtractGeminiVisionSuccess(t *testing.T) {
-	var gotPath, gotKeyHeader, gotRawQuery, gotMime string
-	var hasSchema bool
+	var gotPath, gotKeyHeader, gotRawQuery, gotMime, gotInputMime string
+	var gotMaxOut int
+	var hasSchema, hasThinkingConfig bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		gotRawQuery = r.URL.RawQuery
 		gotKeyHeader = r.Header.Get("x-goog-api-key")
 
 		var reqBody struct {
+			Contents []struct {
+				Parts []struct {
+					InlineData *struct {
+						MimeType string `json:"mimeType"`
+					} `json:"inlineData"`
+				} `json:"parts"`
+			} `json:"contents"`
 			GenerationConfig struct {
+				MaxOutputTokens  int            `json:"maxOutputTokens"`
 				ResponseMimeType string         `json:"responseMimeType"`
 				ResponseSchema   map[string]any `json:"responseSchema"`
+				ThinkingConfig   map[string]any `json:"thinkingConfig"`
 			} `json:"generationConfig"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
 			t.Fatalf("decode gemini vision request: %v", err)
 		}
+		if len(reqBody.Contents) > 0 && len(reqBody.Contents[0].Parts) > 0 && reqBody.Contents[0].Parts[0].InlineData != nil {
+			gotInputMime = reqBody.Contents[0].Parts[0].InlineData.MimeType
+		}
 		gotMime = reqBody.GenerationConfig.ResponseMimeType
+		gotMaxOut = reqBody.GenerationConfig.MaxOutputTokens
+		hasThinkingConfig = len(reqBody.GenerationConfig.ThinkingConfig) > 0
 		hasSchema = len(reqBody.GenerationConfig.ResponseSchema) > 0
+		if props, ok := reqBody.GenerationConfig.ResponseSchema["properties"].(map[string]any); ok {
+			if partsSchema, ok := props["tattoo_parts"].(map[string]any); ok {
+				if items, ok := partsSchema["items"].(map[string]any); ok && items["type"] != "ARRAY" {
+					t.Fatalf("expected compact tattoo_parts items schema type ARRAY (no label object), got %+v", items)
+				}
+			}
+		}
 
 		respJSON := "```json\n" + `{
 			"tattoo_box": [180, 300, 820, 720],
 			"tattoo_parts": [
-				{"label": "upper", "box_2d": [200, 320, 500, 700]},
-				{"label": "lower", "box_2d": [500, 320, 800, 700]}
+				[200, 320, 500, 700],
+				[500, 320, 800, 700]
 			],
 			"exclude_boxes": [
-				{"label": "dark_side_shirt", "box_2d": [0, 0, 1000, 200]}
+				[0, 0, 1000, 200]
 			]
 		}` + "\n```"
 
@@ -504,7 +526,7 @@ func TestExtractGeminiVisionSuccess(t *testing.T) {
 		t.Fatalf("NewClient failed: %v", err)
 	}
 
-	outImg, provider, err := client.ExtractTattoo(context.Background(), makeVisionSceneImage(140, 140))
+	outImg, provider, err := client.(HDTattooExtractor).ExtractTattooWithOptions(context.Background(), makeVisionSceneImage(140, 140), ExtractOptions{HD: true})
 	if err != nil {
 		t.Fatalf("ExtractTattoo failed: %v", err)
 	}
@@ -519,6 +541,12 @@ func TestExtractGeminiVisionSuccess(t *testing.T) {
 	}
 	if gotMime != "application/json" || !hasSchema {
 		t.Fatalf("expected responseMimeType=application/json and responseSchema, got mime=%q schema=%v", gotMime, hasSchema)
+	}
+	if gotInputMime != "image/jpeg" {
+		t.Fatalf("expected Vision input compressed as image/jpeg, got %q", gotInputMime)
+	}
+	if gotMaxOut != 1024 || hasThinkingConfig {
+		t.Fatalf("expected maxOutputTokens=1024 without invalid thinkingConfig, got maxOut=%d hasThinking=%v", gotMaxOut, hasThinkingConfig)
 	}
 
 	nrgba := outImg.(*image.NRGBA)
@@ -564,7 +592,7 @@ func TestExtractGeminiFallsBackToVisionOnRateLimit(t *testing.T) {
 		t.Fatalf("NewClient failed: %v", err)
 	}
 
-	outImg, provider, err := client.ExtractTattoo(context.Background(), makeVisionSceneImage(140, 140))
+	outImg, provider, err := client.(HDTattooExtractor).ExtractTattooWithOptions(context.Background(), makeVisionSceneImage(140, 140), ExtractOptions{HD: true})
 	if err != nil {
 		t.Fatalf("expected fallback to gemini_vision to succeed, got %v", err)
 	}
@@ -769,5 +797,223 @@ func TestParseGeminiVisionPayloadWithPolygon(t *testing.T) {
 	normPoly := toNormPolygon([][]float64{{0.2, 0.5}, {0.8, 0.8}, {0.8, 0.2}})
 	if len(normPoly) != 3 || normPoly[0].Y != 0.2 || normPoly[0].X != 0.5 {
 		t.Fatalf("unexpected already-normalized polygon: %+v", normPoly)
+	}
+
+	// Both legacy {label, box_2d} objects and compact [ymin,xmin,ymax,xmax] arrays must parse.
+	if b, ok := parseVisionBoxEntry(payload.TattooParts[0]); !ok || b.YMin != 0.16 {
+		t.Fatalf("expected legacy box entry to parse, got ok=%v box=%+v", ok, b)
+	}
+	compactPayload, err := parseGeminiVisionPayload(`{"tattoo_box":[100,200,900,800],"tattoo_parts":[[150,250,450,750]],"exclude_boxes":[[0,0,100,1000]]}`)
+	if err != nil {
+		t.Fatalf("parseGeminiVisionPayload compact failed: %v", err)
+	}
+	if b, ok := parseVisionBoxEntry(compactPayload.TattooParts[0]); !ok || b.YMin != 0.15 || b.XMax != 0.75 {
+		t.Fatalf("expected compact array box to parse, got ok=%v box=%+v", ok, b)
+	}
+}
+
+func TestExtractTattooWithOptionsHD(t *testing.T) {
+	var paths []string
+	var prompts []string
+	var mimeTypes []string
+	var imageWidths []int
+
+	outImg := makeVisionSceneImage(200, 200)
+	var outBuf bytes.Buffer
+	if err := png.Encode(&outBuf, outImg); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	outB64 := base64.StdEncoding.EncodeToString(outBuf.Bytes())
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		var req struct {
+			Contents []struct {
+				Parts []struct {
+					Text       string `json:"text"`
+					InlineData *struct {
+						MimeType string `json:"mimeType"`
+						Data     string `json:"data"`
+					} `json:"inlineData"`
+				} `json:"parts"`
+			} `json:"contents"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode gemini request: %v", err)
+		}
+		for _, p := range req.Contents[0].Parts {
+			if p.Text != "" {
+				prompts = append(prompts, p.Text)
+			}
+			if p.InlineData != nil {
+				mimeTypes = append(mimeTypes, p.InlineData.MimeType)
+				raw, err := base64.StdEncoding.DecodeString(p.InlineData.Data)
+				if err != nil {
+					t.Fatalf("decode inlineData: %v", err)
+				}
+				decoded, _, err := image.Decode(bytes.NewReader(raw))
+				if err != nil {
+					t.Fatalf("decode image: %v", err)
+				}
+				imageWidths = append(imageWidths, decoded.Bounds().Dx())
+			}
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "gemini-3.5-flash-lite") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"candidates": []any{
+					map[string]any{
+						"content": map[string]any{
+							"parts": []any{
+								map[string]string{
+									"text": `{"tattoo_box":[180,300,820,720],"tattoo_parts":[{"label":"motif","box_2d":[200,320,800,700]}],"exclude_boxes":[{"label":"side","box_2d":[0,0,1000,200]}]}`,
+								},
+							},
+						},
+					},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []any{
+				map[string]any{
+					"content": map[string]any{
+						"parts": []any{
+							map[string]any{
+								"inlineData": map[string]string{
+									"mimeType": "image/png",
+									"data":     outB64,
+								},
+							},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	extractor, err := NewClient(Config{
+		Provider:       "gemini",
+		GeminiAPIKey:   "test-gemini-secret",
+		GeminiModel:    "gemini-2.5-flash-image",
+		GeminiProModel: "gemini-3-pro-image",
+		GeminiBaseURL:  srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	hdExt, ok := extractor.(HDTattooExtractor)
+	if !ok {
+		t.Fatalf("expected *Client to implement HDTattooExtractor")
+	}
+
+	largeSrc := makeVisionSceneImage(2000, 1200)
+
+	// 1. Standard (Demo/Plus) routes to generative GeminiModel with 1024px PNG and standard lineart prompt.
+	_, provStd, err := hdExt.ExtractTattooWithOptions(context.Background(), largeSrc, ExtractOptions{HD: false})
+	if err != nil {
+		t.Fatalf("standard ExtractTattooWithOptions failed: %v", err)
+	}
+	if provStd != "gemini" {
+		t.Fatalf("expected standard routing to gemini image-edit, got %q", provStd)
+	}
+	// 2. Pro HD extraction routes to generative GeminiProModel with PNG 1600px and HD prompt.
+	_, provHD, err := hdExt.ExtractTattooWithOptions(context.Background(), largeSrc, ExtractOptions{HD: true})
+	if err != nil {
+		t.Fatalf("HD ExtractTattooWithOptions failed: %v", err)
+	}
+	if provHD != "gemini" {
+		t.Fatalf("expected Pro HD routing to gemini image-edit, got %q", provHD)
+	}
+
+	if len(paths) != 2 ||
+		paths[0] != "/v1beta/models/gemini-2.5-flash-image:generateContent" ||
+		paths[1] != "/v1beta/models/gemini-3-pro-image:generateContent" {
+		t.Fatalf("unexpected model paths: %v", paths)
+	}
+	if len(mimeTypes) != 2 || mimeTypes[0] != "image/png" || mimeTypes[1] != "image/png" {
+		t.Fatalf("expected [image/png image/png], got %v", mimeTypes)
+	}
+	if len(prompts) != 2 || prompts[0] != tattooExtractionPrompt || prompts[1] != tattooExtractionPromptHD {
+		t.Fatalf("unexpected prompts selected for standard vs HD image-edit")
+	}
+	if len(imageWidths) != 2 || imageWidths[0] != maxUpstreamSourceLong || imageWidths[1] != maxUpstreamSourceLongHD {
+		t.Fatalf("expected widths [%d %d], got %v", maxUpstreamSourceLong, maxUpstreamSourceLongHD, imageWidths)
+	}
+}
+
+func TestTokenUsageTelemetryTracking(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, ":generateContent") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"candidates": []any{
+					map[string]any{
+						"content": map[string]any{
+							"parts": []any{
+								map[string]string{"text": `{"tattoo_box":[180,300,820,720],"tattoo_parts":[[200,320,800,700]],"exclude_boxes":[[0,0,1000,200]]}`},
+							},
+						},
+					},
+				},
+				"usageMetadata": map[string]any{
+					"promptTokenCount":     280,
+					"candidatesTokenCount": 95,
+					"thoughtsTokenCount":   0,
+					"totalTokenCount":      375,
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{
+				map[string]any{
+					"message": map[string]any{
+						"content": `{"tattoo_box":{"xmin":250,"ymin":180,"xmax":750,"ymax":820}}`,
+					},
+				},
+			},
+			"usage": map[string]any{
+				"prompt_tokens":     310,
+				"completion_tokens": 42,
+				"total_tokens":      352,
+			},
+		})
+	}))
+	defer srv.Close()
+
+	gemClient, err := NewClient(Config{
+		Provider:      "gemini_vision",
+		GeminiAPIKey:  "test-gem",
+		GeminiBaseURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient gemini_vision: %v", err)
+	}
+	if _, _, err := gemClient.ExtractTattoo(context.Background(), makeVisionSceneImage(140, 140)); err != nil {
+		t.Fatalf("ExtractTattoo gemini_vision: %v", err)
+	}
+	gemUsage := gemClient.(*Client).UsageSnapshot()
+	if gemUsage.Calls != 1 || gemUsage.PromptTokens != 280 || gemUsage.OutputTokens != 95 || gemUsage.TotalTokens != 375 {
+		t.Fatalf("unexpected gemini usage snapshot: %+v", gemUsage)
+	}
+
+	qwenClient, err := NewClient(Config{
+		Provider:         "qwen_vision",
+		DashScopeAPIKey:  "test-qwen",
+		DashScopeBaseURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient qwen_vision: %v", err)
+	}
+	if _, _, err := qwenClient.ExtractTattoo(context.Background(), makeVisionSceneImage(140, 140)); err != nil {
+		t.Fatalf("ExtractTattoo qwen_vision: %v", err)
+	}
+	qwenUsage := qwenClient.(*Client).UsageSnapshot()
+	if qwenUsage.Calls != 1 || qwenUsage.PromptTokens != 310 || qwenUsage.OutputTokens != 42 || qwenUsage.TotalTokens != 352 {
+		t.Fatalf("unexpected qwen usage snapshot: %+v", qwenUsage)
 	}
 }

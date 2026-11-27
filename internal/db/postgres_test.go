@@ -129,4 +129,18 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 	if err != nil || !dup2 {
 		t.Fatalf("expected second RecordBillingEvent to detect duplicate, got dup=%v err=%v", dup2, err)
 	}
+
+	// Verify Logout (token_version bump) and DeleteAccount cascade in PostgreSQL.
+	if err := authSvc.Logout(user.ID); err != nil {
+		t.Fatalf("Logout postgres: %v", err)
+	}
+	if _, err := authSvc.VerifyActiveUser(token); !errors.Is(err, auth.ErrInvalidToken) {
+		t.Fatalf("expected revoked postgres JWT to fail VerifyActiveUser, got %v", err)
+	}
+	if err := authSvc.DeleteAccount(user.ID); err != nil {
+		t.Fatalf("DeleteAccount postgres: %v", err)
+	}
+	if _, ok := authSvc.GetUser(user.ID); ok {
+		t.Fatal("expected deleted postgres user to be absent")
+	}
 }

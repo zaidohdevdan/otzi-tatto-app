@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"otzi-tattoo-api/internal/ai"
 	"otzi-tattoo-api/internal/auth"
 	"otzi-tattoo-api/internal/billing"
 	"otzi-tattoo-api/internal/plan"
@@ -60,6 +61,36 @@ func createSamplePNG(t *testing.T, w, h int) []byte {
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
 		t.Fatalf("encode sample png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// createPhotoSamplePNG generates a continuous-tone skin photo with varied lighting and
+// dark room edges so DetectSourceKind classifies it as SourcePhoto (not paper/flash bypass).
+func createPhotoSamplePNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			// Continuous cylindrical arm lighting gradient (chroma <= 34 < 60, rich entropy & midtones).
+			nx := float64(x) / float64(max(1, w-1))
+			ny := float64(y) / float64(max(1, h-1))
+			base := 105 + int(85.0*(0.55*nx+0.45*ny)) + ((x*7 + y*11) % 19)
+			r := uint8(min(255, base+18))
+			g := uint8(min(255, base))
+			b := uint8(max(0, base-14))
+			c := color.NRGBA{R: r, G: g, B: b, A: 255}
+			if x < w/8 || x > (7*w)/8 {
+				c = color.NRGBA{R: 22, G: 22, B: 28, A: 255}
+			} else if x >= w/3 && x <= (2*w)/3 && y >= h/4 && y <= (3*h)/4 && (x == w/2 || y == h/2 || x == w/3 || x == (2*w)/3) {
+				c = color.NRGBA{R: 20, G: 20, B: 20, A: 255}
+			}
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode photo sample png: %v", err)
 	}
 	return buf.Bytes()
 }
@@ -514,7 +545,7 @@ func TestExtractAIEndToEndAndSubsequentDeterministicReprocess(t *testing.T) {
 	}
 
 	// 2. Upload photo via deterministic /api/v1/stencil.
-	body, contentType := createMultipartBody(t, "image", "arm.png", createSamplePNG(t, 400, 400), map[string]string{
+	body, contentType := createMultipartBody(t, "image", "arm.png", createPhotoSamplePNG(t, 400, 400), map[string]string{
 		"width_mm": "58",
 		"mode":     "bw_realism",
 	})
@@ -594,7 +625,7 @@ func TestExtractAIRateLimit(t *testing.T) {
 	srv := NewServerWithExtractor(store.NewJobStore(5*time.Minute, 10), extractor)
 	token := mustRegisterAndSubscribe(t, srv, "artist2@otzi.test", "plus")
 
-	body, contentType := createMultipartBody(t, "image", "art.png", createSamplePNG(t, 200, 200), map[string]string{"width_mm": "58"})
+	body, contentType := createMultipartBody(t, "image", "art.png", createPhotoSamplePNG(t, 200, 200), map[string]string{"width_mm": "58"})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", body)
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -707,8 +738,8 @@ func TestSaaSTierLockingWatermarkAndSubscriptionFlow(t *testing.T) {
 		t.Fatalf("expected 401 on anonymous subscribe plus, got %d: %s", anonSubRec.Code, anonSubRec.Body.String())
 	}
 
-	// 4. Demo allows studio_line and returns watermarked image + X-Stencil-Locked=true.
-	demoBody, demoCT := createMultipartBody(t, "image", "art.png", createSamplePNG(t, 384, 384), map[string]string{
+	// 4. Demo allows studio_line on a skin photo and returns watermarked image + X-Stencil-Locked=true.
+	demoBody, demoCT := createMultipartBody(t, "image", "art.png", createPhotoSamplePNG(t, 384, 384), map[string]string{
 		"width_mm": "58",
 		"mode":     "studio_line",
 	})
@@ -726,9 +757,10 @@ func TestSaaSTierLockingWatermarkAndSubscriptionFlow(t *testing.T) {
 	}
 	jobID := demoRec.Header().Get("X-Stencil-Job-Id")
 
-	// 5. Demo enforces 3 AI extractions/day and blocks the 4th with 402.
-	for i := 0; i < 3; i++ {
-		aiReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", nil)
+	// 5. Demo enforces 3 distinct AI extractions/day and blocks the 4th with 402.
+	for i, rot := range []int{0, 90, 180} {
+		aiReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", strings.NewReader(fmt.Sprintf(`{"rotate_deg":%d}`, rot)))
+		aiReq.Header.Set("Content-Type", "application/json")
 		aiReq.Header.Set("X-Otzi-Client-Id", cid)
 		aiRec := httptest.NewRecorder()
 		srv.ServeHTTP(aiRec, aiReq)
@@ -736,7 +768,8 @@ func TestSaaSTierLockingWatermarkAndSubscriptionFlow(t *testing.T) {
 			t.Fatalf("demo extract-ai %d expected 200, got %d: %s", i+1, aiRec.Code, aiRec.Body.String())
 		}
 	}
-	blockedAI := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", nil)
+	blockedAI := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", strings.NewReader(`{"rotate_deg":270}`))
+	blockedAI.Header.Set("Content-Type", "application/json")
 	blockedAI.Header.Set("X-Otzi-Client-Id", cid)
 	blockedAIRec := httptest.NewRecorder()
 	srv.ServeHTTP(blockedAIRec, blockedAI)
@@ -817,6 +850,7 @@ func TestSaaSTierLockingWatermarkAndSubscriptionFlow(t *testing.T) {
 	)
 	repReq.Header.Set("Content-Type", "application/json")
 	repReq.Header.Set("Authorization", "Bearer "+regPayload.Token)
+	repReq.Header.Set("X-Otzi-Client-Id", cid)
 	repRec := httptest.NewRecorder()
 	srv.ServeHTTP(repRec, repReq)
 	if repRec.Code != http.StatusOK {
@@ -975,5 +1009,291 @@ func TestBillingWebhookSyncAndLiveGuard(t *testing.T) {
 	}
 	if syncStatus.Tier != plan.TierPlus || syncStatus.BillingMode != "revenuecat" {
 		t.Fatalf("expected synced tier=plus billing_mode=revenuecat, got %+v", syncStatus)
+	}
+}
+
+type mockHDExtractor struct {
+	img    image.Image
+	calls  int
+	lastHD bool
+}
+
+func (m *mockHDExtractor) ProviderName() string {
+	return "mock-hd"
+}
+
+func (m *mockHDExtractor) ExtractTattoo(ctx context.Context, src image.Image) (image.Image, string, error) {
+	return m.ExtractTattooWithOptions(ctx, src, ai.ExtractOptions{HD: false})
+}
+
+func (m *mockHDExtractor) ExtractTattooWithOptions(_ context.Context, _ image.Image, opts ai.ExtractOptions) (image.Image, string, error) {
+	m.calls++
+	m.lastHD = opts.HD
+	return m.img, "mock-hd", nil
+}
+
+func TestProTierHDExtractionAndEnforcement(t *testing.T) {
+	hdExt := &mockHDExtractor{img: image.NewNRGBA(image.Rect(0, 0, 160, 160))}
+	srv := NewServerWithExtractor(store.NewJobStore(5*time.Minute, 10), hdExt)
+
+	plusToken := mustRegisterAndSubscribe(t, srv, "plus-hd@otzi.test", "plus")
+	proToken := mustRegisterAndSubscribe(t, srv, "pro-hd@otzi.test", "pro")
+
+	// 1. Plus tier gets X-Stencil-HD: false and is blocked (402) if explicitly requesting {"hd":true}.
+	bodyPlus, ctPlus := createMultipartBody(t, "image", "art.png", createPhotoSamplePNG(t, 240, 240), map[string]string{
+		"width_mm": "58",
+		"mode":     "studio_line",
+	})
+	reqPlus := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", bodyPlus)
+	reqPlus.Header.Set("Content-Type", ctPlus)
+	reqPlus.Header.Set("Authorization", "Bearer "+plusToken)
+	recPlus := httptest.NewRecorder()
+	srv.ServeHTTP(recPlus, reqPlus)
+	if recPlus.Code != http.StatusOK || recPlus.Header().Get("X-Stencil-HD") != "false" {
+		t.Fatalf("expected 200 and X-Stencil-HD=false for Plus, got code=%d hd=%q", recPlus.Code, recPlus.Header().Get("X-Stencil-HD"))
+	}
+	plusJobID := recPlus.Header().Get("X-Stencil-Job-Id")
+
+	blockedAI := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+plusJobID+"/extract-ai", strings.NewReader(`{"hd":true}`))
+	blockedAI.Header.Set("Content-Type", "application/json")
+	blockedAI.Header.Set("Authorization", "Bearer "+plusToken)
+	blockedAIRec := httptest.NewRecorder()
+	srv.ServeHTTP(blockedAIRec, blockedAI)
+	if blockedAIRec.Code != http.StatusPaymentRequired {
+		t.Fatalf("expected 402 on explicit hd=true for Plus tier, got %d: %s", blockedAIRec.Code, blockedAIRec.Body.String())
+	}
+
+	// 2. Pro tier gets X-Stencil-HD: true on /stencil, /reprocess, and /extract-ai with ExtractOptions{HD: true}.
+	bodyPro, ctPro := createMultipartBody(t, "image", "art.png", createPhotoSamplePNG(t, 240, 240), map[string]string{
+		"width_mm": "80",
+		"mode":     "studio_line",
+	})
+	reqPro := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", bodyPro)
+	reqPro.Header.Set("Content-Type", ctPro)
+	reqPro.Header.Set("Authorization", "Bearer "+proToken)
+	recPro := httptest.NewRecorder()
+	srv.ServeHTTP(recPro, reqPro)
+	if recPro.Code != http.StatusOK || recPro.Header().Get("X-Stencil-HD") != "true" {
+		t.Fatalf("expected 200 and X-Stencil-HD=true for Pro, got code=%d hd=%q", recPro.Code, recPro.Header().Get("X-Stencil-HD"))
+	}
+	proJobID := recPro.Header().Get("X-Stencil-Job-Id")
+
+	repPro := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+proJobID+"/reprocess", strings.NewReader(`{"threshold":5,"invert":false,"width_mm":80,"mode":"blackwork"}`))
+	repPro.Header.Set("Content-Type", "application/json")
+	repPro.Header.Set("Authorization", "Bearer "+proToken)
+	repProRec := httptest.NewRecorder()
+	srv.ServeHTTP(repProRec, repPro)
+	if repProRec.Code != http.StatusOK || repProRec.Header().Get("X-Stencil-HD") != "true" {
+		t.Fatalf("expected 200 and X-Stencil-HD=true on Pro reprocess, got code=%d hd=%q", repProRec.Code, repProRec.Header().Get("X-Stencil-HD"))
+	}
+
+	aiPro := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+proJobID+"/extract-ai", nil)
+	aiPro.Header.Set("Authorization", "Bearer "+proToken)
+	aiProRec := httptest.NewRecorder()
+	srv.ServeHTTP(aiProRec, aiPro)
+	if aiProRec.Code != http.StatusOK || aiProRec.Header().Get("X-Stencil-HD") != "true" {
+		t.Fatalf("expected 200 and X-Stencil-HD=true on Pro extract-ai, got code=%d hd=%q", aiProRec.Code, aiProRec.Header().Get("X-Stencil-HD"))
+	}
+	if hdExt.calls != 1 || !hdExt.lastHD {
+		t.Fatalf("expected HDTattooExtractor called once with HD=true, got calls=%d lastHD=%v", hdExt.calls, hdExt.lastHD)
+	}
+}
+
+func TestExtractAIDeterministicBypassForCleanPaper(t *testing.T) {
+	hdExt := &mockHDExtractor{img: image.NewNRGBA(image.Rect(0, 0, 160, 160))}
+	srv := NewServerWithExtractor(store.NewJobStore(5*time.Minute, 10), hdExt)
+	const cid = "clean_paper_bypass_1"
+
+	// Upload clean paper line art (white background -> SourcePaper).
+	body, ct := createMultipartBody(t, "image", "paper.png", createSamplePNG(t, 300, 300), map[string]string{
+		"width_mm": "58",
+		"mode":     "studio_line",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", body)
+	req.Header.Set("Content-Type", ct)
+	req.Header.Set("X-Otzi-Client-Id", cid)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on upload, got %d: %s", rec.Code, rec.Body.String())
+	}
+	jobID := rec.Header().Get("X-Stencil-Job-Id")
+
+	aiReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", nil)
+	aiReq.Header.Set("X-Otzi-Client-Id", cid)
+	aiRec := httptest.NewRecorder()
+	srv.ServeHTTP(aiRec, aiReq)
+	if aiRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on deterministic extract-ai bypass, got %d: %s", aiRec.Code, aiRec.Body.String())
+	}
+	if hdExt.calls != 0 {
+		t.Fatalf("expected 0 AI extractor calls on clean paper, got %d", hdExt.calls)
+	}
+	if got := aiRec.Header().Get("X-Stencil-AI-Provider"); got != "deterministic" {
+		t.Fatalf("expected X-Stencil-AI-Provider=deterministic, got %q", got)
+	}
+	if got := aiRec.Header().Get("X-Stencil-AI-Remaining"); got != "3" {
+		t.Fatalf("expected full demo quota 3 preserved on bypass, got %q", got)
+	}
+}
+
+func TestExtractAIServerCacheDeduplicatesByContentHash(t *testing.T) {
+	hdExt := &mockHDExtractor{img: image.NewNRGBA(image.Rect(0, 0, 160, 160))}
+	srv := NewServerWithExtractor(store.NewJobStore(5*time.Minute, 10), hdExt)
+	const cid = "ai_cache_dedup_1"
+
+	// Upload skin photo twice as two separate jobs -> identical pixels should hit server AI cache.
+	uploadPhoto := func() string {
+		body, ct := createMultipartBody(t, "image", "photo.png", createPhotoSamplePNG(t, 240, 240), map[string]string{
+			"width_mm": "58",
+			"mode":     "studio_line",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", body)
+		req.Header.Set("Content-Type", ct)
+		req.Header.Set("X-Otzi-Client-Id", cid)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 on photo upload, got %d: %s", rec.Code, rec.Body.String())
+		}
+		return rec.Header().Get("X-Stencil-Job-Id")
+	}
+
+	job1 := uploadPhoto()
+	job2 := uploadPhoto()
+
+	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+job1+"/extract-ai", nil)
+	req1.Header.Set("X-Otzi-Client-Id", cid)
+	rec1 := httptest.NewRecorder()
+	srv.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected 200 on first extract-ai, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+	if rec1.Header().Get("X-Stencil-AI-Cache") != "miss" || rec1.Header().Get("X-Stencil-AI-Remaining") != "2" {
+		t.Fatalf("expected cache=miss and remaining=2, got cache=%q rem=%q",
+			rec1.Header().Get("X-Stencil-AI-Cache"), rec1.Header().Get("X-Stencil-AI-Remaining"))
+	}
+
+	// Second extraction on a different job with the exact same photo hits SHA-256 AI cache -> 0 LLM calls, 0 quota spent!
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+job2+"/extract-ai", nil)
+	req2.Header.Set("X-Otzi-Client-Id", cid)
+	rec2 := httptest.NewRecorder()
+	srv.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 on cached extract-ai, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if rec2.Header().Get("X-Stencil-AI-Cache") != "hit" || rec2.Header().Get("X-Stencil-AI-Remaining") != "2" {
+		t.Fatalf("expected cache=hit and remaining=2, got cache=%q rem=%q",
+			rec2.Header().Get("X-Stencil-AI-Cache"), rec2.Header().Get("X-Stencil-AI-Remaining"))
+	}
+	if hdExt.calls != 1 {
+		t.Fatalf("expected extractor called strictly once across duplicate photo, got %d", hdExt.calls)
+	}
+}
+
+func TestSecurityIDORLogoutDeleteAndHSTS(t *testing.T) {
+	hdExt := &mockHDExtractor{img: image.NewNRGBA(image.Rect(0, 0, 120, 120))}
+	srv := NewServerWithExtractor(store.NewJobStore(5*time.Minute, 10), hdExt)
+
+	tokenA := mustRegisterAndSubscribe(t, srv, "alice@otzi.test", "plus")
+	tokenB := mustRegisterAndSubscribe(t, srv, "bob@otzi.test", "plus")
+
+	// 1. Alice uploads a sensitive skin photo.
+	bodyA, ctA := createMultipartBody(t, "image", "client_maria.png", createPhotoSamplePNG(t, 240, 240), map[string]string{
+		"width_mm": "58",
+		"mode":     "studio_line",
+	})
+	upReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", bodyA)
+	upReq.Header.Set("Content-Type", ctA)
+	upReq.Header.Set("Authorization", "Bearer "+tokenA)
+	upReq.Header.Set("X-Forwarded-Proto", "https")
+	upRec := httptest.NewRecorder()
+	srv.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on upload, got %d: %s", upRec.Code, upRec.Body.String())
+	}
+	if upRec.Header().Get("Strict-Transport-Security") == "" {
+		t.Fatal("expected HSTS header when X-Forwarded-Proto=https")
+	}
+	aliceJobID := upRec.Header().Get("X-Stencil-Job-Id")
+
+	// 2. IDOR check: Bob must NOT be able to reprocess or extract Alice's jobId.
+	idorRep := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+aliceJobID+"/reprocess", strings.NewReader(`{"threshold":0,"width_mm":58}`))
+	idorRep.Header.Set("Content-Type", "application/json")
+	idorRep.Header.Set("Authorization", "Bearer "+tokenB)
+	idorRepRec := httptest.NewRecorder()
+	srv.ServeHTTP(idorRepRec, idorRep)
+	if idorRepRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on cross-user /reprocess IDOR, got %d", idorRepRec.Code)
+	}
+
+	idorAI := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+aliceJobID+"/extract-ai", nil)
+	idorAI.Header.Set("Authorization", "Bearer "+tokenB)
+	idorAIRec := httptest.NewRecorder()
+	srv.ServeHTTP(idorAIRec, idorAI)
+	if idorAIRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on cross-user /extract-ai IDOR, got %d", idorAIRec.Code)
+	}
+
+	// 3. Logout immediately revokes Alice's token & purges her cached jobs.
+	logoutReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+	logoutReq.Header.Set("Authorization", "Bearer "+tokenA)
+	logoutRec := httptest.NewRecorder()
+	srv.ServeHTTP(logoutRec, logoutReq)
+	if logoutRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on logout, got %d: %s", logoutRec.Code, logoutRec.Body.String())
+	}
+
+	meAfterLogout := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	meAfterLogout.Header.Set("Authorization", "Bearer "+tokenA)
+	meAfterLogoutRec := httptest.NewRecorder()
+	srv.ServeHTTP(meAfterLogoutRec, meAfterLogout)
+	if meAfterLogoutRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after JWT revocation via logout, got %d", meAfterLogoutRec.Code)
+	}
+
+	// 4. Delete account removes Bob completely and invalidates his JWT & credentials.
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/auth/me", nil)
+	delReq.Header.Set("Authorization", "Bearer "+tokenB)
+	delRec := httptest.NewRecorder()
+	srv.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on DELETE /api/v1/auth/me, got %d: %s", delRec.Code, delRec.Body.String())
+	}
+
+	meAfterDel := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	meAfterDel.Header.Set("Authorization", "Bearer "+tokenB)
+	meAfterDelRec := httptest.NewRecorder()
+	srv.ServeHTTP(meAfterDelRec, meAfterDel)
+	if meAfterDelRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after account deletion, got %d", meAfterDelRec.Code)
+	}
+
+	loginAfterDel := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"bob@otzi.test","password":"password123"}`))
+	loginAfterDel.Header.Set("Content-Type", "application/json")
+	loginAfterDelRec := httptest.NewRecorder()
+	srv.ServeHTTP(loginAfterDelRec, loginAfterDel)
+	if loginAfterDelRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on login after account deletion, got %d", loginAfterDelRec.Code)
+	}
+}
+
+func TestRateLimiterTrustedProxies(t *testing.T) {
+	trusted := parseTrustedProxies("10.0.0.0/8, 172.16.0.5")
+
+	// Direct untrusted client must NOT spoof X-Forwarded-For.
+	reqDirect := httptest.NewRequest(http.MethodGet, "/health", nil)
+	reqDirect.RemoteAddr = "203.0.113.9:4444"
+	reqDirect.Header.Set("X-Forwarded-For", "1.2.3.4")
+	if got := extractClientIP(reqDirect, trusted); got != "203.0.113.9" {
+		t.Fatalf("expected untrusted direct IP 203.0.113.9 ignoring spoofed XFF, got %q", got)
+	}
+
+	// Trusted proxy walks XFF right-to-left skipping trusted hops and spoofed leftmost entries.
+	reqProxied := httptest.NewRequest(http.MethodGet, "/health", nil)
+	reqProxied.RemoteAddr = "10.1.2.3:8080"
+	reqProxied.Header.Set("X-Forwarded-For", "198.51.100.99, 198.51.100.55, 172.16.0.5")
+	if got := extractClientIP(reqProxied, trusted); got != "198.51.100.55" {
+		t.Fatalf("expected rightmost non-trusted XFF IP 198.51.100.55, got %q", got)
 	}
 }

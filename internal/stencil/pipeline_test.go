@@ -200,6 +200,46 @@ func TestDecodeRejectsInvalidAndOversizedImages(t *testing.T) {
 	}
 }
 
+func TestHDModeSupersamplingAndRePrepare(t *testing.T) {
+	raw := encodeTestPNG(t, makeSyntheticLineArt(900, 1200, true))
+
+	hdParams := Params{
+		PrinterWidthMM: 80,
+		Mode:           ModeStudioLine,
+		HDMode:         true,
+	}
+	resHD, prepHD, err := Process(bytes.NewReader(raw), hdParams)
+	if err != nil {
+		t.Fatalf("Process HDMode failed: %v", err)
+	}
+	if !prepHD.HDMode {
+		t.Fatal("expected PreparedImage.HDMode to be true")
+	}
+	if resHD.WidthPx != Width80mmPx || len(resHD.PNGBytes) == 0 {
+		t.Fatalf("unexpected HD stencil dimensions or empty PNG: width=%d bytes=%d", resHD.WidthPx, len(resHD.PNGBytes))
+	}
+	if resHD.InkCoveragePct <= 0.1 || resHD.InkCoveragePct >= 50 {
+		t.Fatalf("unexpected HD ink coverage: %.2f%%", resHD.InkCoveragePct)
+	}
+
+	if needsRePrepare(prepHD, hdParams) {
+		t.Fatal("expected needsRePrepare=false when HDMode is unchanged")
+	}
+	stdParams := hdParams
+	stdParams.HDMode = false
+	if !needsRePrepare(prepHD, stdParams) {
+		t.Fatal("expected needsRePrepare=true when toggling HDMode off")
+	}
+
+	resStd, err := RenderFromPrepared(prepHD, stdParams)
+	if err != nil {
+		t.Fatalf("RenderFromPrepared standard fallback failed: %v", err)
+	}
+	if resStd.WidthPx != Width80mmPx || len(resStd.PNGBytes) == 0 {
+		t.Fatalf("unexpected standard stencil dimensions: width=%d", resStd.WidthPx)
+	}
+}
+
 func BenchmarkProcess12MP_58mm(b *testing.B) {
 	// 4000x3000 = 12 MP JPEG input
 	img := makeSyntheticLineArt(4000, 3000, true)

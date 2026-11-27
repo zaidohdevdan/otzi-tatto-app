@@ -49,10 +49,11 @@ type User struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// StoredUser includes the password hash for persistence adapters.
+// StoredUser includes the password hash and token revocation version for persistence adapters.
 type StoredUser struct {
 	User
 	PasswordHash string `json:"password_hash"`
+	TokenVersion int    `json:"token_version,omitempty"`
 }
 
 // UserRepository defines the persistence contract for user accounts.
@@ -60,15 +61,18 @@ type UserRepository interface {
 	Create(ctx context.Context, user StoredUser) error
 	FindByEmail(ctx context.Context, email string) (StoredUser, bool, error)
 	FindByID(ctx context.Context, id string) (StoredUser, bool, error)
+	BumpTokenVersion(ctx context.Context, userID string) error
+	Delete(ctx context.Context, userID string) error
 }
 
 // Claims represents validated HS256 JWT session claims.
 type Claims struct {
-	Sub       string `json:"sub"`
-	Email     string `json:"email"`
-	Name      string `json:"name"`
-	IssuedAt  int64  `json:"iat"`
-	ExpiresAt int64  `json:"exp"`
+	Sub          string `json:"sub"`
+	Email        string `json:"email"`
+	Name         string `json:"name"`
+	TokenVersion int    `json:"ver,omitempty"`
+	IssuedAt     int64  `json:"iat"`
+	ExpiresAt    int64  `json:"exp"`
 }
 
 type persistedUsersFile struct {
@@ -134,6 +138,39 @@ func (r *fileUserRepo) FindByID(_ context.Context, id string) (StoredUser, bool,
 	return rec, ok, nil
 }
 
+func (r *fileUserRepo) BumpTokenVersion(_ context.Context, userID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec, ok := r.byID[userID]
+	if !ok {
+		return ErrUserNotFound
+	}
+	if rec.TokenVersion <= 0 {
+		rec.TokenVersion = 1
+	}
+	rec.TokenVersion++
+	r.byID[userID] = rec
+	if r.dataPath != "" {
+		return r.saveLocked()
+	}
+	return nil
+}
+
+func (r *fileUserRepo) Delete(_ context.Context, userID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec, ok := r.byID[userID]
+	if !ok {
+		return ErrUserNotFound
+	}
+	delete(r.byID, userID)
+	delete(r.byEmail, rec.Email)
+	if r.dataPath != "" {
+		return r.saveLocked()
+	}
+	return nil
+}
+
 func (r *fileUserRepo) loadLocked() error {
 	raw, err := os.ReadFile(r.dataPath)
 	if err != nil {
@@ -152,6 +189,9 @@ func (r *fileUserRepo) loadLocked() error {
 	for _, rec := range file.Users {
 		if rec.ID == "" || rec.Email == "" {
 			continue
+		}
+		if rec.TokenVersion <= 0 {
+			rec.TokenVersion = 1
 		}
 		r.byID[rec.ID] = rec
 		r.byEmail[rec.Email] = rec.ID
@@ -320,13 +360,14 @@ func (s *Service) RegisterContext(ctx context.Context, name, email, password str
 			CreatedAt: s.nowFn().UTC(),
 		},
 		PasswordHash: hash,
+		TokenVersion: 1,
 	}
 
 	if err := s.repo.Create(ctx, rec); err != nil {
 		return User{}, "", err
 	}
 
-	token, err := s.issueToken(rec.User)
+	token, err := s.issueToken(rec)
 	if err != nil {
 		return User{}, "", err
 	}
@@ -358,7 +399,7 @@ func (s *Service) LoginContext(ctx context.Context, email, password string) (Use
 		return User{}, "", ErrInvalidCredentials
 	}
 
-	token, err := s.issueToken(rec.User)
+	token, err := s.issueToken(rec)
 	if err != nil {
 		return User{}, "", err
 	}
@@ -410,6 +451,40 @@ func (s *Service) VerifyToken(token string) (Claims, error) {
 	return claims, nil
 }
 
+// VerifyActiveUser validates the JWT signature, expiry, user existence, and non-revoked token_version.
+func (s *Service) VerifyActiveUser(token string) (User, error) {
+	claims, err := s.VerifyToken(token)
+	if err != nil {
+		return User{}, err
+	}
+	rec, ok, err := s.repo.FindByID(context.Background(), claims.Sub)
+	if err != nil || !ok {
+		return User{}, ErrInvalidToken
+	}
+	activeVer := rec.TokenVersion
+	if activeVer <= 0 {
+		activeVer = 1
+	}
+	if claims.TokenVersion == 0 {
+		if activeVer != 1 {
+			return User{}, ErrInvalidToken
+		}
+	} else if claims.TokenVersion != activeVer {
+		return User{}, ErrInvalidToken
+	}
+	return rec.User, nil
+}
+
+// Logout invalidates all previously issued JWTs for userID by bumping token_version.
+func (s *Service) Logout(userID string) error {
+	return s.repo.BumpTokenVersion(context.Background(), userID)
+}
+
+// DeleteAccount permanently removes userID from the identity repository.
+func (s *Service) DeleteAccount(userID string) error {
+	return s.repo.Delete(context.Background(), userID)
+}
+
 // GetUser looks up a registered user by ID.
 func (s *Service) GetUser(id string) (User, bool) {
 	rec, ok, err := s.repo.FindByID(context.Background(), id)
@@ -419,14 +494,19 @@ func (s *Service) GetUser(id string) (User, bool) {
 	return rec.User, true
 }
 
-func (s *Service) issueToken(u User) (string, error) {
+func (s *Service) issueToken(rec StoredUser) (string, error) {
 	now := s.nowFn().UTC()
+	ver := rec.TokenVersion
+	if ver <= 0 {
+		ver = 1
+	}
 	claims := Claims{
-		Sub:       u.ID,
-		Email:     u.Email,
-		Name:      u.Name,
-		IssuedAt:  now.Unix(),
-		ExpiresAt: now.Add(tokenTTL).Unix(),
+		Sub:          rec.ID,
+		Email:        rec.Email,
+		Name:         rec.Name,
+		TokenVersion: ver,
+		IssuedAt:     now.Unix(),
+		ExpiresAt:    now.Add(tokenTTL).Unix(),
 	}
 	hdrJSON := `{"alg":"HS256","typ":"JWT"}`
 	payloadJSON, err := json.Marshal(claims)

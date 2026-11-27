@@ -1,9 +1,11 @@
 import {
+  deleteAccount,
   extractTattooWithAI,
   fetchMe,
   fetchPlan,
   generateStencil,
   loginAccount,
+  logoutAccount,
   registerAccount,
   reprocessStencil,
   setAuthToken,
@@ -68,6 +70,7 @@ describe('stencilApi', () => {
             if (name === 'X-Stencil-Algorithm') return 'studio_line';
             if (name === 'X-Stencil-Tier') return 'demo';
             if (name === 'X-Stencil-Locked') return 'true';
+            if (name === 'X-Stencil-HD') return 'true';
             return null;
           },
         },
@@ -93,6 +96,7 @@ describe('stencilApi', () => {
         expect(result.algorithm).toBe('studio_line');
         expect(result.tier).toBe('demo');
         expect(result.locked).toBe(true);
+        expect(result.hdExtracted).toBe(true);
         expect(result.widthPx).toBe(384);
         expect(result.heightPx).toBe(512);
         expect(result.previewUri).toBe('data:image/png;base64,AAAA');
@@ -575,6 +579,29 @@ describe('stencilApi', () => {
             Authorization: 'Bearer jwt.login.token',
           }),
         })
+      );
+    });
+
+    it('calls server logout and delete account endpoints with Bearer token', async () => {
+      setAuthToken('jwt.sec.token');
+      const fetchMock = jest
+        .fn()
+        .mockResolvedValueOnce({ ok: true } as unknown as Response)
+        .mockResolvedValueOnce({ ok: true } as unknown as Response);
+      globalThis.fetch = fetchMock;
+
+      await logoutAccount();
+      await deleteAccount();
+
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining('/api/v1/auth/logout'),
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining('/api/v1/auth/me'),
+        expect.objectContaining({ method: 'DELETE' })
       );
     });
   });

@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"otzi-tattoo-api/internal/stencil"
@@ -37,7 +38,9 @@ const (
 	defaultDashScopeBaseURL     = "https://dashscope-intl.aliyuncs.com"
 	defaultDashScopeVisionModel = "qwen3.8-flash"
 	maxUpstreamSourceLong       = 1024
+	maxUpstreamSourceLongHD     = 1600
 	maxVisionSourceLong         = 768
+	maxVisionSourceLongHD       = 1152
 	maxUpstreamResponseBytes    = 20 << 20 // 20 MB
 )
 
@@ -49,31 +52,54 @@ var (
 	ErrInvalidAIImage = errors.New("a IA não retornou uma imagem válida")
 )
 
-const tattooExtractionPrompt = `Extract ONLY the tattoo artwork from this photograph onto a pure solid #FFFFFF white background as a clean, flat, high-contrast black-and-white/grayscale tattoo flash illustration ready for thermal stencil transfer.
+const tattooExtractionPrompt = `Transform ONLY the tattooed design into a clean 2D tattoo thermal transfer stencil (pure #000000 black ink lines on pure solid #FFFFFF white background).
 Rules:
-1. Completely remove all human skin, skin pores, skin tones, limb contours, body curvature shadows, body hair, clothing, shirts, logos, jewelry, and background scenery.
-2. Flatten gentle cylindrical limb curvature so the tattoo reads cleanly front-on while keeping the exact original proportions and pose.
-3. Preserve EVERY original tattoo line, outline, contour, facial expression, leaf, berry, thorn, cross-hatching, dotwork/stippling, and interior shading detail with 100% geometric fidelity.
-4. Do NOT invent, add, omit, simplify, or redesign any elements.
-5. Output ONLY the clean isolated tattoo artwork centered on pure #FFFFFF white background, with zero frames, drop shadows, borders, text, or artifacts.`
+1. Remove 100% of skin, pores, skin tone/glare, hair, clothing, background, limb silhouette edges, and any screenshot/app UI overlays (social icons, text, counters, buttons).
+2. Convert ALL shading, color fills, watercolor splashes, and gradients into pure linework: crisp delimited outer contours and clean internal boundaries (e.g., colored puzzle pieces/shapes become crisp open outlines).
+3. Represent realistic depth/shadows ONLY using delicate micro-stippling (fine dotwork) and light guide lines — ZERO solid black/gray blocks, ZERO dark smudges.
+4. Unwrap gentle arm/leg curvature so the stencil reads flat front-on with 100% original anatomical and motif proportions.
+5. Output ONLY the clean isolated tattoo stencil centered on pure #FFFFFF white, ready for thermal stencil paper.`
 
-const tattooSemanticVisionPrompt = `Detect regions in this tattoo photograph using normalized [ymin, xmin, ymax, xmax] integers in [0, 1000]:
-1. "tattoo_box": the single tightest bounding box enclosing the ENTIRE tattoo artwork from topmost ink to bottommost ink.
-2. "tattoo_parts": 6 to 14 tight boxes covering distinct inked motifs of the tattoo (e.g. face, hood, leaves, central ornament, spikes/thorns, fine linework, stippled areas). Do NOT return generic half-image or whole-side boxes.
-3. "exclude_boxes": boxes covering non-tattoo clutter outside the tattoo (shirts, clothing graphics/logos, jewelry, room background, and bare arm-edge shadows).
-4. "tattoo_polygon": 20 to 36 clockwise [y, x] integer vertices in [0, 1000] tightly tracing the outer silhouette contour of ONLY the tattooed ink artwork (excluding bare skin corners, shorts, shirts, and background).
-Return ONLY valid JSON with this exact schema:
-{"tattoo_box":[ymin,xmin,ymax,xmax],"tattoo_parts":[{"label":"...","box_2d":[ymin,xmin,ymax,xmax]}],"exclude_boxes":[{"label":"...","box_2d":[ymin,xmin,ymax,xmax]}],"tattoo_polygon":[[y,x],...]}`
+const tattooExtractionPromptHD = `PRO STUDIO THERMAL STENCIL MASTER: Redraw ONLY the tattooed design as an ultra-crisp 2D tattoo stencil master in pure #000000 black ink on pure #FFFFFF white background.
+Rules:
+1. Erase 100% of human skin, pores, lighting shadows, limb contours, hair, clothing, background scenery, and any social/screenshot UI icons, text, or frames.
+2. Output razor-sharp, unbroken outer outlines and fine internal linework — NO gray washes, NO solid color fills, NO watercolor blobs, NO gradient blocks; render colored motifs as clean hollow outlines.
+3. Map realistic shadows and volume ONLY with fine hand-drawn micro-stippling (delicate dotwork) and subtle structural contour lines so the tattoo artist has an exact stencil guide.
+4. Gently flatten cylindrical limb foreshortening into an undistorted 2D layout preserving 100% original pose, fingers, facial features, and fine details.
+5. Pure #FFFFFF white paper background only — zero halos, zero gray haze, zero borders.`
 
-const tattooBoxVisionPrompt = `Locate ONLY the tattooed artwork on the person's skin in this photograph.
-Exclude shorts, shirts, clothing rack, bags, jewelry, room background, and untattooed limb outside the tattoo.
-Return ONLY valid JSON with integer coordinates in [0, 1000] where x=0 is left, x=1000 is right, y=0 is top, y=1000 is bottom:
-{"tattoo_box":{"xmin":0,"ymin":0,"xmax":1000,"ymax":1000}}`
+const tattooSemanticVisionPrompt = `Detect tattoo regions in [ymin,xmin,ymax,xmax] integers in [0,1000]:
+- "tattoo_box": tightest box around ALL tattoo ink.
+- "tattoo_parts": 6-14 tight [ymin,xmin,ymax,xmax] boxes on distinct inked motifs (no whole-half boxes).
+- "exclude_boxes": [ymin,xmin,ymax,xmax] boxes covering clutter (clothing, logos, jewelry, background, dark limb edges).
+- "tattoo_polygon": 20-36 clockwise [y,x] vertices hugging ONLY the tattoo ink silhouette.
+JSON only: {"tattoo_box":[y0,x0,y1,x1],"tattoo_parts":[[y0,x0,y1,x1],...],"exclude_boxes":[[y0,x0,y1,x1],...],"tattoo_polygon":[[y,x],...]}`
+
+const tattooSemanticVisionPromptHD = `HIGH-PRECISION HD VISION: Detect tattoo regions in [ymin,xmin,ymax,xmax] integers in [0,1000]:
+- "tattoo_box": tightest box enclosing ALL tattoo ink.
+- "tattoo_parts": 8-18 tight [ymin,xmin,ymax,xmax] boxes on distinct inked motifs/linework clusters (exclude bare skin gaps).
+- "exclude_boxes": [ymin,xmin,ymax,xmax] boxes on non-tattoo clutter (clothes, logos, jewelry, room, skin glare/shadows).
+- "tattoo_polygon": 28-48 clockwise [y,x] vertices hugging ONLY the tattooed ink outer edge.
+JSON only: {"tattoo_box":[y0,x0,y1,x1],"tattoo_parts":[[y0,x0,y1,x1],...],"exclude_boxes":[[y0,x0,y1,x1],...],"tattoo_polygon":[[y,x],...]}`
+
+const tattooBoxVisionPrompt = `Locate ONLY the tattoo ink in [0,1000]. Exclude clothing, background, jewelry, and bare limb outside ink.
+JSON only: {"tattoo_box":{"xmin":0,"ymin":0,"xmax":1000,"ymax":1000}}`
+
+// ExtractOptions controls tier-specific AI extraction quality (e.g. Pro HD studio mode).
+type ExtractOptions struct {
+	HD bool
+}
 
 // TattooExtractor isolates a tattoo artwork from skin/photo clutter onto a clean background.
 type TattooExtractor interface {
 	ExtractTattoo(ctx context.Context, src image.Image) (image.Image, string, error)
 	ProviderName() string
+}
+
+// HDTattooExtractor is optionally implemented by extractors supporting Pro HD quality options.
+type HDTattooExtractor interface {
+	TattooExtractor
+	ExtractTattooWithOptions(ctx context.Context, src image.Image, opts ExtractOptions) (image.Image, string, error)
 }
 
 // Config configures Gemini, OpenRouter, or OpenAI image-editing extraction.
@@ -87,7 +113,9 @@ type Config struct {
 	OpenRouterBaseURL    string
 	GeminiAPIKey         string
 	GeminiModel          string
+	GeminiProModel       string
 	GeminiVisionModel    string
+	GeminiProVisionModel string
 	GeminiBaseURL        string
 	DashScopeAPIKey      string
 	DashScopeVisionModel string
@@ -95,10 +123,103 @@ type Config struct {
 	HTTPClient           *http.Client
 }
 
+// UsageStats tracks cumulative AI token telemetry across calls for SaaS cost observability.
+type UsageStats struct {
+	Calls          int64
+	PromptTokens   int64
+	OutputTokens   int64
+	ThoughtsTokens int64
+	TotalTokens    int64
+}
+
 // Client calls Gemini, OpenRouter, or OpenAI to isolate tattoo artwork.
 type Client struct {
-	cfg    Config
-	client *http.Client
+	cfg           Config
+	client        *http.Client
+	usageCalls    atomic.Int64
+	usagePrompt   atomic.Int64
+	usageOutput   atomic.Int64
+	usageThoughts atomic.Int64
+	usageTotal    atomic.Int64
+}
+
+// UsageSnapshot returns cumulative token telemetry recorded by this AI client.
+func (c *Client) UsageSnapshot() UsageStats {
+	if c == nil {
+		return UsageStats{}
+	}
+	return UsageStats{
+		Calls:          c.usageCalls.Load(),
+		PromptTokens:   c.usagePrompt.Load(),
+		OutputTokens:   c.usageOutput.Load(),
+		ThoughtsTokens: c.usageThoughts.Load(),
+		TotalTokens:    c.usageTotal.Load(),
+	}
+}
+
+func (c *Client) recordGeminiUsage(tag, model string, respBytes []byte) {
+	var parsed struct {
+		UsageMetadata struct {
+			PromptTokenCount     int64 `json:"promptTokenCount"`
+			CandidatesTokenCount int64 `json:"candidatesTokenCount"`
+			ThoughtsTokenCount   int64 `json:"thoughtsTokenCount"`
+			TotalTokenCount      int64 `json:"totalTokenCount"`
+		} `json:"usageMetadata"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return
+	}
+	u := parsed.UsageMetadata
+	total := u.TotalTokenCount
+	if total == 0 && (u.PromptTokenCount > 0 || u.CandidatesTokenCount > 0 || u.ThoughtsTokenCount > 0) {
+		total = u.PromptTokenCount + u.CandidatesTokenCount + u.ThoughtsTokenCount
+	}
+	if total == 0 && u.PromptTokenCount == 0 && u.CandidatesTokenCount == 0 && u.ThoughtsTokenCount == 0 {
+		return
+	}
+	c.usageCalls.Add(1)
+	c.usagePrompt.Add(u.PromptTokenCount)
+	c.usageOutput.Add(u.CandidatesTokenCount)
+	c.usageThoughts.Add(u.ThoughtsTokenCount)
+	c.usageTotal.Add(total)
+	log.Printf("[AI:%s] usage model=%s prompt=%d output=%d thoughts=%d total=%d",
+		tag, model, u.PromptTokenCount, u.CandidatesTokenCount, u.ThoughtsTokenCount, total)
+}
+
+func (c *Client) recordOpenAIStyleUsage(tag, model string, respBytes []byte) {
+	var parsed struct {
+		Usage struct {
+			PromptTokens     int64 `json:"prompt_tokens"`
+			InputTokens      int64 `json:"input_tokens"`
+			CompletionTokens int64 `json:"completion_tokens"`
+			OutputTokens     int64 `json:"output_tokens"`
+			TotalTokens      int64 `json:"total_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return
+	}
+	prompt := parsed.Usage.PromptTokens
+	if prompt == 0 {
+		prompt = parsed.Usage.InputTokens
+	}
+	output := parsed.Usage.CompletionTokens
+	if output == 0 {
+		output = parsed.Usage.OutputTokens
+	}
+	total := parsed.Usage.TotalTokens
+	if total == 0 && (prompt > 0 || output > 0) {
+		total = prompt + output
+	}
+	if total == 0 && prompt == 0 && output == 0 {
+		return
+	}
+	c.usageCalls.Add(1)
+	c.usagePrompt.Add(prompt)
+	c.usageOutput.Add(output)
+	c.usageTotal.Add(total)
+	log.Printf("[AI:%s] usage model=%s prompt=%d output=%d total=%d",
+		tag, model, prompt, output, total)
 }
 
 func firstEnv(keys ...string) string {
@@ -122,7 +243,9 @@ func NewFromEnv() TattooExtractor {
 		Provider:             firstEnv("OTZI_AI_PROVIDER", "AI_PROVIDER"),
 		GeminiAPIKey:         firstEnv("OTZI_GEMINI_API_KEY", "GEMINI_API_KEY"),
 		GeminiModel:          firstEnv("OTZI_GEMINI_IMAGE_MODEL", "GEMINI_IMAGE_MODEL"),
+		GeminiProModel:       firstEnv("OTZI_GEMINI_PRO_IMAGE_MODEL", "GEMINI_PRO_IMAGE_MODEL"),
 		GeminiVisionModel:    firstEnv("OTZI_GEMINI_VISION_MODEL", "GEMINI_VISION_MODEL"),
+		GeminiProVisionModel: firstEnv("OTZI_GEMINI_PRO_VISION_MODEL", "GEMINI_PRO_VISION_MODEL"),
 		GeminiBaseURL:        firstEnv("OTZI_GEMINI_BASE_URL", "GEMINI_BASE_URL"),
 		DashScopeAPIKey:      firstEnv("OTZI_DASHSCOPE_API_KEY", "DASHSCOPE_API_KEY"),
 		DashScopeVisionModel: firstEnv("OTZI_DASHSCOPE_VISION_MODEL", "DASHSCOPE_VISION_MODEL"),
@@ -157,7 +280,9 @@ func NewClient(cfg Config) (TattooExtractor, error) {
 
 	cfg.GeminiAPIKey = strings.TrimSpace(cfg.GeminiAPIKey)
 	cfg.GeminiModel = strings.TrimSpace(cfg.GeminiModel)
+	cfg.GeminiProModel = strings.TrimSpace(cfg.GeminiProModel)
 	cfg.GeminiVisionModel = strings.TrimSpace(cfg.GeminiVisionModel)
+	cfg.GeminiProVisionModel = strings.TrimSpace(cfg.GeminiProVisionModel)
 	cfg.GeminiBaseURL = strings.TrimRight(strings.TrimSpace(cfg.GeminiBaseURL), "/")
 
 	cfg.DashScopeAPIKey = strings.TrimSpace(cfg.DashScopeAPIKey)
@@ -276,6 +401,13 @@ func (c *Client) ProviderName() string {
 
 // ExtractTattoo sends src to the configured LLM image-editing API and returns the isolated artwork.
 func (c *Client) ExtractTattoo(ctx context.Context, src image.Image) (image.Image, string, error) {
+	return c.ExtractTattooWithOptions(ctx, src, ExtractOptions{})
+}
+
+// ExtractTattooWithOptions isolates and redraws tattoo artwork as a clean thermal stencil.
+// Generative image-edit is primary on "gemini" (1024px standard, 1600px/ProModel HD),
+// with automatic fallback to compressed Vision JSON + Go isolation on rate limits or invalid image output.
+func (c *Client) ExtractTattooWithOptions(ctx context.Context, src image.Image, opts ExtractOptions) (image.Image, string, error) {
 	if c == nil {
 		return nil, "", ErrNotConfigured
 	}
@@ -286,52 +418,71 @@ func (c *Client) ExtractTattoo(ctx context.Context, src image.Image) (image.Imag
 		return nil, c.cfg.Provider, err
 	}
 
-	pngBytes, err := encodeSourcePNG(src)
-	if err != nil {
-		return nil, c.cfg.Provider, err
-	}
-
 	b := src.Bounds()
-	log.Printf("[AI] start provider=%s src=%dx%d", c.cfg.Provider, b.Dx(), b.Dy())
+	log.Printf("[AI] start provider=%s hd=%v src=%dx%d", c.cfg.Provider, opts.HD, b.Dx(), b.Dy())
 
 	switch c.cfg.Provider {
 	case "gemini":
-		img, provider, err := c.extractGemini(ctx, pngBytes)
-		if errors.Is(err, ErrRateLimited) {
+		maxSide := maxUpstreamSourceLong
+		if opts.HD {
+			maxSide = maxUpstreamSourceLongHD
+		}
+		pngBytes, err := encodeSourcePNGWithCap(src, maxSide)
+		if err != nil {
+			return nil, c.cfg.Provider, err
+		}
+		img, provider, err := c.extractGemini(ctx, pngBytes, opts.HD)
+		if errors.Is(err, ErrRateLimited) || errors.Is(err, ErrInvalidAIImage) {
 			log.Printf("[AI] fallback from=gemini to=gemini_vision reason=%v", err)
-			img2, prov2, err2 := c.extractGeminiVision(ctx, src, pngBytes)
+			img2, prov2, err2 := c.extractGeminiVision(ctx, src, opts.HD)
 			if err2 != nil && (errors.Is(err2, ErrRateLimited) || errors.Is(err2, ErrUpstreamFailed)) && c.cfg.DashScopeAPIKey != "" {
 				log.Printf("[AI] fallback from=gemini_vision to=qwen_vision reason=%v", err2)
-				return c.extractQwenVision(ctx, src)
+				return c.extractQwenVision(ctx, src, opts.HD)
 			}
 			return img2, prov2, err2
 		}
 		return img, provider, err
 	case "gemini_vision":
-		img, provider, err := c.extractGeminiVision(ctx, src, pngBytes)
+		img, provider, err := c.extractGeminiVision(ctx, src, opts.HD)
 		if err != nil && (errors.Is(err, ErrRateLimited) || errors.Is(err, ErrUpstreamFailed) || errors.Is(err, ErrUpstreamAuth)) && c.cfg.DashScopeAPIKey != "" {
 			log.Printf("[AI] fallback from=gemini_vision to=qwen_vision reason=%v", err)
-			return c.extractQwenVision(ctx, src)
+			return c.extractQwenVision(ctx, src, opts.HD)
 		}
 		return img, provider, err
 	case "qwen_vision":
-		img, provider, err := c.extractQwenVision(ctx, src)
+		img, provider, err := c.extractQwenVision(ctx, src, opts.HD)
 		if err != nil && (errors.Is(err, ErrRateLimited) || errors.Is(err, ErrUpstreamFailed) || errors.Is(err, ErrUpstreamAuth)) && c.cfg.GeminiAPIKey != "" {
 			log.Printf("[AI] fallback from=qwen_vision to=gemini_vision reason=%v", err)
-			return c.extractGeminiVision(ctx, src, pngBytes)
+			return c.extractGeminiVision(ctx, src, opts.HD)
 		}
 		return img, provider, err
 	case "openrouter":
-		return c.extractOpenRouter(ctx, pngBytes)
+		maxSide := maxUpstreamSourceLong
+		if opts.HD {
+			maxSide = maxUpstreamSourceLongHD
+		}
+		pngBytes, err := encodeSourcePNGWithCap(src, maxSide)
+		if err != nil {
+			return nil, c.cfg.Provider, err
+		}
+		return c.extractOpenRouter(ctx, pngBytes, opts.HD)
 	case "openai":
-		return c.extractOpenAI(ctx, pngBytes)
+		maxSide := maxUpstreamSourceLong
+		if opts.HD {
+			maxSide = maxUpstreamSourceLongHD
+		}
+		pngBytes, err := encodeSourcePNGWithCap(src, maxSide)
+		if err != nil {
+			return nil, c.cfg.Provider, err
+		}
+		return c.extractOpenAI(ctx, pngBytes, opts.HD)
 	default:
 		return nil, "", ErrNotConfigured
 	}
 }
 
-func encodeSourcePNG(src image.Image) ([]byte, error) {
-	capped := stencil.CapSourceLongSide(src, maxUpstreamSourceLong)
+func encodeSourcePNGWithCap(src image.Image, maxSide int) ([]byte, error) {
+	capped := stencil.CapSourceLongSide(src, maxSide)
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, capped); err != nil {
 		return nil, fmt.Errorf("%w: falha ao codificar imagem fonte", stencil.ErrInvalidImage)
@@ -339,13 +490,20 @@ func encodeSourcePNG(src image.Image) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func (c *Client) extractOpenAI(ctx context.Context, pngBytes []byte) (image.Image, string, error) {
+func extractionPrompt(hd bool) string {
+	if hd {
+		return tattooExtractionPromptHD
+	}
+	return tattooExtractionPrompt
+}
+
+func (c *Client) extractOpenAI(ctx context.Context, pngBytes []byte, hd bool) (image.Image, string, error) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 
 	fields := map[string]string{
 		"model":          c.cfg.OpenAIModel,
-		"prompt":         tattooExtractionPrompt,
+		"prompt":         extractionPrompt(hd),
 		"input_fidelity": "high",
 		"size":           "auto",
 		"background":     "opaque",
@@ -396,6 +554,7 @@ func (c *Client) extractOpenAI(ctx context.Context, pngBytes []byte) (image.Imag
 	if err := mapUpstreamHTTPStatus("openai", resp.StatusCode, respBytes); err != nil {
 		return nil, "openai", err
 	}
+	c.recordOpenAIStyleUsage("openai", c.cfg.OpenAIModel, respBytes)
 
 	var parsed struct {
 		Data []struct {
@@ -416,7 +575,7 @@ func (c *Client) extractOpenAI(ctx context.Context, pngBytes []byte) (image.Imag
 	return img, "openai", nil
 }
 
-func (c *Client) extractOpenRouter(ctx context.Context, pngBytes []byte) (image.Image, string, error) {
+func (c *Client) extractOpenRouter(ctx context.Context, pngBytes []byte, hd bool) (image.Image, string, error) {
 	dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
 	payload := map[string]any{
 		"model":      c.cfg.OpenRouterModel,
@@ -433,7 +592,7 @@ func (c *Client) extractOpenRouter(ctx context.Context, pngBytes []byte) (image.
 					},
 					map[string]any{
 						"type": "text",
-						"text": tattooExtractionPrompt,
+						"text": extractionPrompt(hd),
 					},
 				},
 			},
@@ -471,6 +630,7 @@ func (c *Client) extractOpenRouter(ctx context.Context, pngBytes []byte) (image.
 	if err := mapUpstreamHTTPStatus("openrouter", resp.StatusCode, respBytes); err != nil {
 		return nil, "openrouter", err
 	}
+	c.recordOpenAIStyleUsage("openrouter", c.cfg.OpenRouterModel, respBytes)
 
 	var parsed struct {
 		Choices []struct {
@@ -552,7 +712,11 @@ type geminiBlob struct {
 	Data     string `json:"data,omitempty"`
 }
 
-func (c *Client) extractGemini(ctx context.Context, pngBytes []byte) (image.Image, string, error) {
+func (c *Client) extractGemini(ctx context.Context, pngBytes []byte, hd bool) (image.Image, string, error) {
+	modelName := c.cfg.GeminiModel
+	if hd && c.cfg.GeminiProModel != "" {
+		modelName = c.cfg.GeminiProModel
+	}
 	payload := map[string]any{
 		"contents": []any{
 			map[string]any{
@@ -564,7 +728,7 @@ func (c *Client) extractGemini(ctx context.Context, pngBytes []byte) (image.Imag
 						},
 					},
 					map[string]any{
-						"text": tattooExtractionPrompt,
+						"text": extractionPrompt(hd),
 					},
 				},
 			},
@@ -579,7 +743,7 @@ func (c *Client) extractGemini(ctx context.Context, pngBytes []byte) (image.Imag
 		return nil, "gemini", fmt.Errorf("%w: falha ao serializar requisição Gemini", ErrUpstreamFailed)
 	}
 
-	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", c.cfg.GeminiBaseURL, url.PathEscape(c.cfg.GeminiModel))
+	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", c.cfg.GeminiBaseURL, url.PathEscape(modelName))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
 	if err != nil {
 		return nil, "gemini", fmt.Errorf("%w: URL inválida", ErrUpstreamFailed)
@@ -604,6 +768,7 @@ func (c *Client) extractGemini(ctx context.Context, pngBytes []byte) (image.Imag
 	if err := mapUpstreamHTTPStatus("gemini", resp.StatusCode, respBytes); err != nil {
 		return nil, "gemini", err
 	}
+	c.recordGeminiUsage("gemini", modelName, respBytes)
 
 	var parsed struct {
 		Candidates []struct {
@@ -644,39 +809,53 @@ type geminiVisionBoxEntry struct {
 }
 
 type geminiVisionPayload struct {
-	TattooBox     []float64              `json:"tattoo_box"`
-	TattooParts   []geminiVisionBoxEntry `json:"tattoo_parts"`
-	ExcludeBoxes  []geminiVisionBoxEntry `json:"exclude_boxes"`
-	TattooPolygon [][]float64            `json:"tattoo_polygon"`
+	TattooBox     []float64         `json:"tattoo_box"`
+	TattooParts   []json.RawMessage `json:"tattoo_parts"`
+	ExcludeBoxes  []json.RawMessage `json:"exclude_boxes"`
+	TattooPolygon [][]float64       `json:"tattoo_polygon"`
 }
 
-func (c *Client) extractGeminiVision(ctx context.Context, src image.Image, pngBytes []byte) (image.Image, string, error) {
-	boxEntrySchema := map[string]any{
-		"type": "OBJECT",
-		"properties": map[string]any{
-			"label": map[string]any{"type": "STRING"},
-			"box_2d": map[string]any{
-				"type":  "ARRAY",
-				"items": map[string]any{"type": "INTEGER"},
-			},
-		},
-		"required": []string{"label", "box_2d"},
+func parseVisionBoxEntry(raw json.RawMessage) (stencil.NormalizedBox, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return stencil.NormalizedBox{}, false
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var coords []float64
+		if json.Unmarshal(raw, &coords) == nil {
+			return toNormBox(coords)
+		}
+		return stencil.NormalizedBox{}, false
+	}
+	var entry geminiVisionBoxEntry
+	if json.Unmarshal(raw, &entry) == nil {
+		return toNormBox(entry.Box2D)
+	}
+	return stencil.NormalizedBox{}, false
+}
+
+func (c *Client) extractGeminiVision(ctx context.Context, src image.Image, hd bool) (image.Image, string, error) {
+	jpgBytes, err := encodeVisionJPEG(src, maxVisionSourceLong)
+	if err != nil {
+		return nil, "gemini_vision", err
+	}
+
+	boxArraySchema := map[string]any{
+		"type":  "ARRAY",
+		"items": map[string]any{"type": "INTEGER"},
 	}
 
 	responseSchema := map[string]any{
 		"type": "OBJECT",
 		"properties": map[string]any{
-			"tattoo_box": map[string]any{
-				"type":  "ARRAY",
-				"items": map[string]any{"type": "INTEGER"},
-			},
+			"tattoo_box": boxArraySchema,
 			"tattoo_parts": map[string]any{
 				"type":  "ARRAY",
-				"items": boxEntrySchema,
+				"items": boxArraySchema,
 			},
 			"exclude_boxes": map[string]any{
 				"type":  "ARRAY",
-				"items": boxEntrySchema,
+				"items": boxArraySchema,
 			},
 			"tattoo_polygon": map[string]any{
 				"type": "ARRAY",
@@ -689,24 +868,30 @@ func (c *Client) extractGeminiVision(ctx context.Context, src image.Image, pngBy
 		"required": []string{"tattoo_box", "tattoo_parts", "exclude_boxes", "tattoo_polygon"},
 	}
 
+	visionPrompt := tattooSemanticVisionPrompt
+	if hd {
+		visionPrompt = tattooSemanticVisionPromptHD
+	}
+
 	payload := map[string]any{
 		"contents": []any{
 			map[string]any{
 				"parts": []any{
 					map[string]any{
 						"inlineData": map[string]any{
-							"mimeType": "image/png",
-							"data":     base64.StdEncoding.EncodeToString(pngBytes),
+							"mimeType": "image/jpeg",
+							"data":     base64.StdEncoding.EncodeToString(jpgBytes),
 						},
 					},
 					map[string]any{
-						"text": tattooSemanticVisionPrompt,
+						"text": visionPrompt,
 					},
 				},
 			},
 		},
 		"generationConfig": map[string]any{
 			"temperature":      0.0,
+			"maxOutputTokens":  1024,
 			"responseMimeType": "application/json",
 			"responseSchema":   responseSchema,
 		},
@@ -717,14 +902,28 @@ func (c *Client) extractGeminiVision(ctx context.Context, src image.Image, pngBy
 		return nil, "gemini_vision", fmt.Errorf("%w: falha ao serializar requisição Gemini Vision", ErrUpstreamFailed)
 	}
 
-	candidateModels := []string{c.cfg.GeminiVisionModel}
-	for _, alt := range []string{"gemini-3.5-flash-lite", "gemini-flash-lite-latest"} {
-		if alt != c.cfg.GeminiVisionModel {
-			candidateModels = append(candidateModels, alt)
+	var candidateModels []string
+	if hd && c.cfg.GeminiProVisionModel != "" {
+		candidateModels = append(candidateModels, c.cfg.GeminiProVisionModel)
+	}
+	appendUnique := func(m string) {
+		if m == "" {
+			return
 		}
+		for _, existing := range candidateModels {
+			if existing == m {
+				return
+			}
+		}
+		candidateModels = append(candidateModels, m)
+	}
+	appendUnique(c.cfg.GeminiVisionModel)
+	for _, alt := range []string{"gemini-3.5-flash-lite", "gemini-flash-lite-latest"} {
+		appendUnique(alt)
 	}
 
 	var respBytes []byte
+	var usedModel string
 	var lastStatusErr error
 	for _, modelName := range candidateModels {
 		callStart := time.Now()
@@ -756,6 +955,7 @@ func (c *Client) extractGeminiVision(ctx context.Context, src image.Image, pngBy
 		if resp.StatusCode == http.StatusOK {
 			log.Printf("[AI:gemini_vision] model=%s -> HTTP 200 (%dms)", modelName, elapsedMs)
 			respBytes = body
+			usedModel = modelName
 			lastStatusErr = nil
 			break
 		}
@@ -774,6 +974,7 @@ func (c *Client) extractGeminiVision(ctx context.Context, src image.Image, pngBy
 	if lastStatusErr != nil {
 		return nil, "gemini_vision", lastStatusErr
 	}
+	c.recordGeminiUsage("gemini_vision", usedModel, respBytes)
 
 	var parsed struct {
 		Candidates []struct {
@@ -808,12 +1009,12 @@ func (c *Client) extractGeminiVision(ctx context.Context, src image.Image, pngBy
 		guidance.TattooBox = &tb
 	}
 	for _, p := range vision.TattooParts {
-		if nb, ok := toNormBox(p.Box2D); ok {
+		if nb, ok := parseVisionBoxEntry(p); ok {
 			guidance.TattooParts = append(guidance.TattooParts, nb)
 		}
 	}
 	for _, eb := range vision.ExcludeBoxes {
-		if nb, ok := toNormBox(eb.Box2D); ok {
+		if nb, ok := parseVisionBoxEntry(eb); ok {
 			guidance.ExcludeBoxes = append(guidance.ExcludeBoxes, nb)
 		}
 	}
@@ -855,10 +1056,10 @@ func parseGeminiVisionPayload(raw string) (geminiVisionPayload, error) {
 	return out, errors.New("invalid semantic vision JSON")
 }
 
-func encodeVisionJPEG(src image.Image) ([]byte, error) {
-	capped := stencil.CapSourceLongSide(src, maxVisionSourceLong)
+func encodeVisionJPEG(src image.Image, maxSide int) ([]byte, error) {
+	capped := stencil.CapSourceLongSide(src, maxSide)
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, capped, &jpeg.Options{Quality: 85}); err != nil {
+	if err := jpeg.Encode(&buf, capped, &jpeg.Options{Quality: 80}); err != nil {
 		return nil, fmt.Errorf("%w: falha ao codificar imagem para visão", stencil.ErrInvalidImage)
 	}
 	return buf.Bytes(), nil
@@ -911,8 +1112,8 @@ type qwenVisionPayload struct {
 	ExcludeBoxes []geminiVisionBoxEntry `json:"exclude_boxes"`
 }
 
-func (c *Client) extractQwenVision(ctx context.Context, src image.Image) (image.Image, string, error) {
-	jpgBytes, err := encodeVisionJPEG(src)
+func (c *Client) extractQwenVision(ctx context.Context, src image.Image, _ bool) (image.Image, string, error) {
+	jpgBytes, err := encodeVisionJPEG(src, maxVisionSourceLong)
 	if err != nil {
 		return nil, "qwen_vision", err
 	}
@@ -978,6 +1179,7 @@ func (c *Client) extractQwenVision(ctx context.Context, src image.Image) (image.
 		return nil, "qwen_vision", err
 	}
 	log.Printf("[AI:qwen_vision] model=%s -> HTTP %d (%dms)", c.cfg.DashScopeVisionModel, resp.StatusCode, elapsedMs)
+	c.recordOpenAIStyleUsage("qwen_vision", c.cfg.DashScopeVisionModel, respBytes)
 
 	var parsed struct {
 		Choices []struct {

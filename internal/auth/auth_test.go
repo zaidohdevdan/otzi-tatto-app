@@ -89,3 +89,45 @@ func TestValidationAndTokenSecurity(t *testing.T) {
 		t.Fatalf("expected ErrInvalidToken after expiry, got %v", err)
 	}
 }
+
+func TestLogoutRevokesTokenAndDeleteAccountRemovesUser(t *testing.T) {
+	dataPath := filepath.Join(t.TempDir(), "users_rev.json")
+	secret := []byte("0123456789abcdef0123456789abcdef")
+
+	svc, err := NewService(dataPath, secret)
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	user, tok1, err := svc.Register("Carlos", "carlos@otzi.test", "senha1234")
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if u, err := svc.VerifyActiveUser(tok1); err != nil || u.ID != user.ID {
+		t.Fatalf("expected VerifyActiveUser to succeed before logout, got u=%+v err=%v", u, err)
+	}
+
+	if err := svc.Logout(user.ID); err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+	if _, err := svc.VerifyActiveUser(tok1); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("expected revoked token to fail VerifyActiveUser, got %v", err)
+	}
+
+	_, tok2, err := svc.Login("carlos@otzi.test", "senha1234")
+	if err != nil {
+		t.Fatalf("Login after logout: %v", err)
+	}
+	if u, err := svc.VerifyActiveUser(tok2); err != nil || u.ID != user.ID {
+		t.Fatalf("expected fresh token after re-login to succeed, got %v", err)
+	}
+
+	if err := svc.DeleteAccount(user.ID); err != nil {
+		t.Fatalf("DeleteAccount: %v", err)
+	}
+	if _, err := svc.VerifyActiveUser(tok2); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("expected deleted user's token to fail, got %v", err)
+	}
+	if _, _, err := svc.Login("carlos@otzi.test", "senha1234"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected deleted user login to fail, got %v", err)
+	}
+}

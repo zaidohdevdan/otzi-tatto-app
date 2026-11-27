@@ -62,3 +62,26 @@ func TestJobStoreExpiresByTTL(t *testing.T) {
 		t.Fatal("expected job to expire after TTL")
 	}
 }
+
+func TestJobStoreOwnerIsolationAndPurge(t *testing.T) {
+	st := NewJobStore(10*time.Minute, 10)
+	id := st.SaveForOwner("user:usr_alice", makeDummyPrepared(32, 32))
+	if len(id) < 20 {
+		t.Fatalf("expected 128-bit job id, got %q", id)
+	}
+
+	if _, ok := st.GetForOwner(id, "user:usr_alice"); !ok {
+		t.Fatal("expected owner alice to access her job")
+	}
+	if _, ok := st.GetForOwner(id, "user:usr_bob"); ok {
+		t.Fatal("expected cross-user access by bob to be denied")
+	}
+	if _, ok := st.GetForOwner(id, ""); ok {
+		t.Fatal("expected empty owner not to bypass owner-scoped job")
+	}
+
+	st.DeleteByOwner("user:usr_alice")
+	if _, ok := st.GetForOwner(id, "user:usr_alice"); ok {
+		t.Fatal("expected job to be purged after DeleteByOwner")
+	}
+}

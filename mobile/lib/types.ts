@@ -130,6 +130,7 @@ export interface StencilResult {
   sourceKind?: SourceKind;
   inkCoveragePct?: number;
   aiExtracted?: boolean;
+  hdExtracted?: boolean;
   aiProvider?: string;
   tier?: PlanTier;
   locked?: boolean;

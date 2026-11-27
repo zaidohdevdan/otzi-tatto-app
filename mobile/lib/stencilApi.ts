@@ -318,6 +318,7 @@ async function parseStencilResponse(
   );
   const aiExtracted =
     response.headers?.get('X-Stencil-AI-Extracted') === 'true';
+  const hdExtracted = response.headers?.get('X-Stencil-HD') === 'true';
   const aiProvider =
     response.headers?.get('X-Stencil-AI-Provider')?.trim() || undefined;
   const tier = parsePlanTierHeader(
@@ -348,6 +349,7 @@ async function parseStencilResponse(
     ...(sourceKind ? { sourceKind } : {}),
     ...(inkCoveragePct !== undefined ? { inkCoveragePct } : {}),
     ...(aiExtracted ? { aiExtracted: true } : {}),
+    ...(hdExtracted ? { hdExtracted: true } : {}),
     ...(aiProvider ? { aiProvider } : {}),
     ...(tier ? { tier } : {}),
     ...(locked !== undefined ? { locked } : {}),
@@ -753,6 +755,32 @@ export async function syncBilling(): Promise<PlanStatus> {
     }
     throw new StencilApiError(
       `Sem conexão para sincronizar compras (${API_BASE_URL}).`
+    );
+  }
+}
+
+export async function logoutAccount(): Promise<void> {
+  if (!authToken) return;
+  try {
+    await fetch(`${API_BASE_URL}/api/v1/auth/logout`, {
+      method: 'POST',
+      headers: buildClientHeaders(),
+    });
+  } catch {
+    // Best-effort server token revocation; local session is always cleared.
+  }
+}
+
+export async function deleteAccount(): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/api/v1/auth/me`, {
+    method: 'DELETE',
+    headers: buildClientHeaders(),
+  });
+  if (!response.ok) {
+    const msg = (await response.text().catch(() => '')).trim();
+    throw new StencilApiError(
+      msg || 'Não foi possível excluir a conta.',
+      response.status
     );
   }
 }

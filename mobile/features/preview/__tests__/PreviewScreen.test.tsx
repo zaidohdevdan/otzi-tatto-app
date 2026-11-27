@@ -497,4 +497,76 @@ describe('PreviewScreen', () => {
     expect(onPrint).not.toHaveBeenCalled();
     expect(onOpenPaywall).toHaveBeenCalledTimes(4);
   });
+
+  it('displays Pro HD extraction copy and HD badge, plus Pro upsell on Plus tier', async () => {
+    const onOpenPaywall = jest.fn();
+
+    const { rerender } = await render(
+      <PreviewScreen
+        stencil={{ ...SAMPLE_STENCIL, tier: 'plus', locked: false }}
+        params={DEFAULT_PARAMS}
+        loading={false}
+        planTier="plus"
+        error={null}
+        onChangeParams={jest.fn()}
+        onCommitThreshold={jest.fn()}
+        onExtractAI={jest.fn()}
+        onUseOriginal={jest.fn()}
+        onOpenPaywall={onOpenPaywall}
+        onRetake={jest.fn()}
+        onPrint={jest.fn()}
+      />
+    );
+
+    await fireEvent.press(
+      screen.getByLabelText('Desbloquear IA HD no plano Pro')
+    );
+    expect(onOpenPaywall).toHaveBeenCalledTimes(1);
+
+    await rerender(
+      <PreviewScreen
+        stencil={{
+          ...SAMPLE_STENCIL,
+          tier: 'pro',
+          locked: false,
+          aiExtracted: true,
+          hdExtracted: true,
+        }}
+        params={DEFAULT_PARAMS}
+        loading={false}
+        planTier="pro"
+        error={null}
+        onChangeParams={jest.fn()}
+        onCommitThreshold={jest.fn()}
+        onExtractAI={jest.fn()}
+        onUseOriginal={jest.fn()}
+        onOpenPaywall={onOpenPaywall}
+        onRetake={jest.fn()}
+        onPrint={jest.fn()}
+      />
+    );
+
+    expect(screen.getByText('Arte isolada · IA HD Pro')).toBeTruthy();
+    expect(screen.getByText('Arte isolada em HD Pro')).toBeTruthy();
+
+    await rerender(
+      <PreviewScreen
+        stencil={{ ...SAMPLE_STENCIL, tier: 'pro', locked: false }}
+        params={DEFAULT_PARAMS}
+        loading={false}
+        planTier="pro"
+        error={null}
+        onChangeParams={jest.fn()}
+        onCommitThreshold={jest.fn()}
+        onExtractAI={jest.fn()}
+        onUseOriginal={jest.fn()}
+        onOpenPaywall={onOpenPaywall}
+        onRetake={jest.fn()}
+        onPrint={jest.fn()}
+      />
+    );
+
+    expect(screen.getByText('Extrair arte da pele (IA HD Pro)')).toBeTruthy();
+    expect(screen.getByText('HD Pro')).toBeTruthy();
+  });
 });

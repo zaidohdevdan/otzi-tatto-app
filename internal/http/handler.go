@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -75,6 +77,7 @@ type ServerConfig struct {
 // Server exposes the Ötzi Tattoo HTTP API.
 type Server struct {
 	jobs           *store.JobStore
+	aiCache        *store.AICache
 	plans          *plan.Store
 	auth           *auth.Service
 	billing        *billing.Service
@@ -133,24 +136,28 @@ func NewServerWithDeps(cfg ServerConfig) http.Handler {
 	if storageMode == "" {
 		storageMode = "memory"
 	}
+	trustedProxies := parseTrustedProxies(os.Getenv("OTZI_TRUSTED_PROXIES"))
 	s := &Server{
 		jobs:           cfg.Jobs,
+		aiCache:        store.NewAICache(30*time.Minute, 100),
 		plans:          planStore,
 		auth:           authSvc,
 		billing:        billingSvc,
 		extractor:      cfg.Extractor,
 		storageMode:    storageMode,
 		healthCheck:    cfg.HealthCheck,
-		stdLimiter:     newIPRateLimiter(stdRateLimitPerMin, time.Minute),
-		aiLimiter:      newIPRateLimiter(aiRateLimitPerMin, time.Minute),
-		authLimiter:    newIPRateLimiter(authRateLimitPerMin, time.Minute),
+		stdLimiter:     newIPRateLimiterWithProxies(stdRateLimitPerMin, time.Minute, trustedProxies),
+		aiLimiter:      newIPRateLimiterWithProxies(aiRateLimitPerMin, time.Minute, trustedProxies),
+		authLimiter:    newIPRateLimiterWithProxies(authRateLimitPerMin, time.Minute, trustedProxies),
 		allowedOrigins: parseAllowedOrigins(os.Getenv("ALLOWED_ORIGINS")),
 		mux:            http.NewServeMux(),
 	}
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("POST /api/v1/auth/register", s.handleAuthRegister)
 	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleAuthLogin)
+	s.mux.HandleFunc("POST /api/v1/auth/logout", s.handleAuthLogout)
 	s.mux.HandleFunc("GET /api/v1/auth/me", s.handleAuthMe)
+	s.mux.HandleFunc("DELETE /api/v1/auth/me", s.handleAuthDelete)
 	s.mux.HandleFunc("GET /api/v1/plan", s.handleGetPlan)
 	s.mux.HandleFunc("POST /api/v1/plan/subscribe", s.handleSubscribePlan)
 	s.mux.HandleFunc("POST /api/v1/billing/sync", s.handleBillingSync)
@@ -186,18 +193,21 @@ func (s *Server) resolveIdentity(r *http.Request) (string, *auth.User, error) {
 			return "", nil, auth.ErrInvalidToken
 		}
 		token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
-		claims, err := s.auth.VerifyToken(token)
+		user, err := s.auth.VerifyActiveUser(token)
 		if err != nil {
-			return "", nil, auth.ErrInvalidToken
-		}
-		user, ok := s.auth.GetUser(claims.Sub)
-		if !ok {
 			return "", nil, auth.ErrInvalidToken
 		}
 		return "user:" + user.ID, &user, nil
 	}
 	anonID := sanitizeAnonID(r.Header.Get("X-Otzi-Client-Id"))
 	return "anon:" + anonID, nil, nil
+}
+
+func anonOwnerKey(r *http.Request) string {
+	if r == nil {
+		return "anon:anonymous"
+	}
+	return "anon:" + sanitizeAnonID(r.Header.Get("X-Otzi-Client-Id"))
 }
 
 func writeJSON(w http.ResponseWriter, code int, payload any) {
@@ -296,6 +306,42 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		"user": user,
 		"plan": planStatus,
 	})
+}
+
+func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	reqID := reqIDFromContext(r.Context())
+	subjectKey, user, authErr := s.resolveIdentity(r)
+	if authErr != nil || user == nil {
+		http.Error(w, "Sessão expirada ou inválida.", http.StatusUnauthorized)
+		return
+	}
+	if err := s.auth.Logout(user.ID); err != nil {
+		log.Printf("[REQ #%04d] [AUTH] logout error user=%s err=%v", reqID, user.ID, err)
+		http.Error(w, "Não foi possível encerrar a sessão.", http.StatusInternalServerError)
+		return
+	}
+	s.jobs.DeleteByOwner(subjectKey)
+	s.aiCache.DeleteByOwner(subjectKey)
+	log.Printf("[REQ #%04d] [AUTH] logout user=%s", reqID, user.ID)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleAuthDelete(w http.ResponseWriter, r *http.Request) {
+	reqID := reqIDFromContext(r.Context())
+	subjectKey, user, authErr := s.resolveIdentity(r)
+	if authErr != nil || user == nil {
+		http.Error(w, "Sessão expirada ou inválida. Faça login novamente.", http.StatusUnauthorized)
+		return
+	}
+	if err := s.auth.DeleteAccount(user.ID); err != nil {
+		log.Printf("[REQ #%04d] [AUTH] delete error user=%s err=%v", reqID, user.ID, err)
+		http.Error(w, "Não foi possível excluir a conta.", http.StatusInternalServerError)
+		return
+	}
+	s.jobs.DeleteByOwner(subjectKey)
+	s.aiCache.DeleteByOwner(subjectKey)
+	log.Printf("[REQ #%04d] [AUTH] deleted user=%s", reqID, user.ID)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleGetPlan(w http.ResponseWriter, r *http.Request) {
@@ -549,8 +595,9 @@ func (s *Server) handleCreateStencil(w http.ResponseWriter, r *http.Request) {
 		Mirror:       parseBoolDefault(r.FormValue("mirror"), false),
 		EraseStrokes: parseEraseStrokesJSON(r.FormValue("erase_strokes")),
 	}
-	log.Printf("[REQ #%04d] [UPLOAD] file=%q size=%dB mode=%s width_mm=%d paper=%s remove_bg=%v rotate=%d scale=%d%%",
-		reqID, header.Filename, header.Size, params.Mode, params.PrinterWidthMM, params.Paper, params.RemoveBg, params.RotateDeg, params.ScalePct)
+	ext := strings.ToLower(filepath.Ext(header.Filename))
+	log.Printf("[REQ #%04d] [UPLOAD] ext=%q size=%dB mode=%s width_mm=%d paper=%s remove_bg=%v rotate=%d scale=%d%%",
+		reqID, ext, header.Size, params.Mode, params.PrinterWidthMM, params.Paper, params.RemoveBg, params.RotateDeg, params.ScalePct)
 
 	subjectKey, _, authErr := s.resolveIdentity(r)
 	if authErr != nil {
@@ -563,6 +610,7 @@ func (s *Server) handleCreateStencil(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Este refino é exclusivo dos planos Plus e Pro.", http.StatusPaymentRequired)
 		return
 	}
+	params.HDMode = planStatus.Entitlements.AllowHDExtract
 
 	res, prep, err := stencil.ProcessContext(ctx, file, params)
 	if err != nil {
@@ -586,7 +634,7 @@ func (s *Server) handleCreateStencil(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jobID := s.jobs.Save(prep)
+	jobID := s.jobs.SaveForOwner(subjectKey, prep)
 	log.Printf("[REQ #%04d] [STENCIL] saved job=%s tier=%s source=%s algo=%s dims=%dx%d ink=%.1f%% ms=%d",
 		reqID, jobID, planStatus.Tier, res.SourceKind, res.Algorithm, res.WidthPx, res.HeightPx, res.InkCoveragePct, res.ProcessingMs)
 	writeStencilResponse(w, jobID, res, planStatus)
@@ -604,6 +652,7 @@ type reprocessRequest struct {
 	Crop         *stencil.CropRect     `json:"crop"`
 	Paper        string                `json:"paper"`
 	Mirror       bool                  `json:"mirror"`
+	HD           *bool                 `json:"hd,omitempty"`
 	EraseStrokes []stencil.EraseStroke `json:"erase_strokes"`
 }
 
@@ -642,7 +691,13 @@ func (s *Server) handleReprocessStencil(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	prep, ok := s.jobs.Get(jobID)
+	subjectKey, _, authErr := s.resolveIdentity(r)
+	if authErr != nil {
+		http.Error(w, "Sessão expirada ou inválida. Faça login novamente.", http.StatusUnauthorized)
+		return
+	}
+
+	prep, ok := s.jobs.GetForOwner(jobID, subjectKey, anonOwnerKey(r))
 	if !ok {
 		log.Printf("[REQ #%04d] [REPROCESS] job expired/not found job=%s", reqID, jobID)
 		http.Error(w, "Sessão de decalque expirada. Envie a foto novamente.", http.StatusNotFound)
@@ -657,19 +712,15 @@ func (s *Server) handleReprocessStencil(w http.ResponseWriter, r *http.Request) 
 	}
 
 	params := req.toStencilParams()
-	subjectKey, _, authErr := s.resolveIdentity(r)
-	if authErr != nil {
-		http.Error(w, "Sessão expirada ou inválida. Faça login novamente.", http.StatusUnauthorized)
-		return
-	}
 	planStatus := s.plans.GetStatus(subjectKey)
 	if !planStatus.Entitlements.AllowAllStyles && params.Mode != stencil.ModeStudioLine {
 		log.Printf("[REQ #%04d] [REPROCESS] blocked mode=%s on tier=%s", reqID, params.Mode, planStatus.Tier)
 		http.Error(w, "Este refino é exclusivo dos planos Plus e Pro.", http.StatusPaymentRequired)
 		return
 	}
-	log.Printf("[REQ #%04d] [REPROCESS] job=%s tier=%s mode=%s threshold=%d width_mm=%d paper=%s mirror=%v remove_bg=%v rotate=%d scale=%d%% strokes=%d",
-		reqID, jobID, planStatus.Tier, params.Mode, params.Threshold, params.PrinterWidthMM, params.Paper, params.Mirror, params.RemoveBg, params.RotateDeg, params.ScalePct, len(params.EraseStrokes))
+	params.HDMode = planStatus.Entitlements.AllowHDExtract
+	log.Printf("[REQ #%04d] [REPROCESS] job=%s tier=%s hd=%v mode=%s threshold=%d width_mm=%d paper=%s mirror=%v remove_bg=%v rotate=%d scale=%d%% strokes=%d",
+		reqID, jobID, planStatus.Tier, params.HDMode, params.Mode, params.Threshold, params.PrinterWidthMM, params.Paper, params.Mirror, params.RemoveBg, params.RotateDeg, params.ScalePct, len(params.EraseStrokes))
 
 	res, err := stencil.RenderFromPreparedContext(ctx, prep, params)
 	if err != nil {
@@ -711,7 +762,13 @@ func (s *Server) handleExtractAI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prep, ok := s.jobs.Get(jobID)
+	subjectKey, _, authErr := s.resolveIdentity(r)
+	if authErr != nil {
+		http.Error(w, "Sessão expirada ou inválida. Faça login novamente.", http.StatusUnauthorized)
+		return
+	}
+
+	prep, ok := s.jobs.GetForOwner(jobID, subjectKey, anonOwnerKey(r))
 	if !ok {
 		log.Printf("[REQ #%04d] [EXTRACT-AI] job expired/not found job=%s", reqID, jobID)
 		http.Error(w, "Sessão de decalque expirada. Envie a foto novamente.", http.StatusNotFound)
@@ -746,57 +803,111 @@ func (s *Server) handleExtractAI(w http.ResponseWriter, r *http.Request) {
 
 	started := time.Now()
 	userParams := req.toStencilParams()
-	subjectKey, _, authErr := s.resolveIdentity(r)
-	if authErr != nil {
-		http.Error(w, "Sessão expirada ou inválida. Faça login novamente.", http.StatusUnauthorized)
-		return
-	}
 	planStatus := s.plans.GetStatus(subjectKey)
 	if !planStatus.Entitlements.AllowAllStyles && userParams.Mode != stencil.ModeStudioLine {
 		log.Printf("[REQ #%04d] [EXTRACT-AI] blocked mode=%s on tier=%s", reqID, userParams.Mode, planStatus.Tier)
 		http.Error(w, "Este refino é exclusivo dos planos Plus e Pro.", http.StatusPaymentRequired)
 		return
 	}
-	aiRemaining, quotaAllowed := s.plans.ConsumeAIQuota(subjectKey)
-	if !quotaAllowed {
-		log.Printf("[REQ #%04d] [EXTRACT-AI] quota exhausted subject=%s tier=%s", reqID, subjectKey, planStatus.Tier)
-		http.Error(w, "Limite diário de extração IA do seu plano atingido. Assine Plus ou Pro para continuar.", http.StatusPaymentRequired)
+	if req.HD != nil && *req.HD && !planStatus.Entitlements.AllowHDExtract {
+		log.Printf("[REQ #%04d] [EXTRACT-AI] blocked hd=true on tier=%s", reqID, planStatus.Tier)
+		http.Error(w, "Extração HD Estúdio IA é exclusiva do plano Pro.", http.StatusPaymentRequired)
 		return
 	}
-
+	hdMode := planStatus.Entitlements.AllowHDExtract
+	if req.HD != nil && !*req.HD {
+		hdMode = false
+	}
 	oriented := stencil.ApplyCrop(stencil.ApplyRotate(prep.Source, userParams.RotateDeg), userParams.Crop)
-	log.Printf("[REQ #%04d] [EXTRACT-AI] start job=%s tier=%s ai_rem=%d provider=%s mode=%s rotate=%d has_crop=%v",
-		reqID, jobID, planStatus.Tier, aiRemaining, s.extractor.ProviderName(), userParams.Mode, userParams.RotateDeg, userParams.Crop != nil)
 
-	aiStart := time.Now()
-	extractedImg, provider, err := s.extractor.ExtractTattoo(ctx, oriented)
-	if err != nil {
-		log.Printf("[REQ #%04d] [EXTRACT-AI] failed job=%s provider=%s err=%v", reqID, jobID, s.extractor.ProviderName(), err)
-		switch {
-		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-			http.Error(w, "A extração com IA excedeu o tempo limite. Tente novamente.", http.StatusGatewayTimeout)
-		case errors.Is(err, ai.ErrRateLimited):
-			http.Error(w, "Limite temporário do provedor de IA atingido. Tente novamente em instantes.", http.StatusTooManyRequests)
-		case errors.Is(err, ai.ErrUpstreamAuth):
-			http.Error(w, "Chave da API de IA inválida ou sem permissão no servidor.", http.StatusBadGateway)
-		case errors.Is(err, ai.ErrNotConfigured):
-			http.Error(w, "Extração com IA não configurada no servidor.", http.StatusServiceUnavailable)
-		case errors.Is(err, ai.ErrInvalidAIImage):
-			http.Error(w, "A IA não retornou uma imagem válida para gerar o decalque.", http.StatusBadGateway)
-		default:
-			http.Error(w, "Não foi possível extrair o desenho com IA. Tente novamente.", http.StatusBadGateway)
+	// Optimization 3: short-circuit clean paper drawings or digital flash art deterministically (0 LLM tokens).
+	isCleanArt := (prep.Kind == stencil.SourcePaper || prep.Kind == stencil.SourceFlash) &&
+		!stencil.HasDarkOrTexturedBorder(prep.ColorImg, prep.BaseGray) &&
+		userParams.Crop == nil && userParams.RotateDeg == 0
+	if isCleanArt {
+		detParams := userParams
+		detParams.RotateDeg = 0
+		detParams.Crop = nil
+		detParams.RemoveBg = true
+		detParams.EraseStrokes = nil
+		detParams.HDMode = hdMode
+
+		res, detPrep, err := stencil.ProcessImageContext(ctx, oriented, detParams)
+		if err == nil {
+			detJobID := s.jobs.SaveForOwner(subjectKey, detPrep)
+			log.Printf("[REQ #%04d] [EXTRACT-AI] deterministic_bypass job=%s kind=%s tier=%s hd=%v ms=%d",
+				reqID, detJobID, prep.Kind, planStatus.Tier, hdMode, time.Since(started).Milliseconds())
+			w.Header().Set("X-Stencil-AI-Extracted", "true")
+			w.Header().Set("X-Stencil-AI-Provider", "deterministic")
+			w.Header().Set("X-Stencil-AI-Remaining", strconv.Itoa(planStatus.AIRemainingToday))
+			writeStencilResponse(w, detJobID, res, planStatus)
+			return
 		}
-		return
 	}
-	extBounds := extractedImg.Bounds()
-	log.Printf("[REQ #%04d] [EXTRACT-AI] ai_done job=%s provider=%s bounds=%dx%d elapsed=%dms",
-		reqID, jobID, provider, extBounds.Dx(), extBounds.Dy(), time.Since(aiStart).Milliseconds())
+
+	// Optimization 4: server-side tenant-scoped SHA-256 AI cache + singleflight deduplication.
+	cacheKey := store.HashScopedImageKey(subjectKey, oriented, hdMode)
+	var (
+		extractedImg image.Image
+		provider     string
+		aiRemaining  int
+		cacheHit     bool
+	)
+	if cachedImg, cachedProv, ok := s.aiCache.Get(cacheKey); ok {
+		extractedImg = cachedImg
+		provider = cachedProv
+		aiRemaining = planStatus.AIRemainingToday
+		cacheHit = true
+		log.Printf("[REQ #%04d] [EXTRACT-AI] cache_hit job=%s tier=%s hd=%v provider=%s key=%s",
+			reqID, jobID, planStatus.Tier, hdMode, provider, cacheKey[:12])
+	} else {
+		var quotaAllowed bool
+		aiRemaining, quotaAllowed = s.plans.ConsumeAIQuota(subjectKey)
+		if !quotaAllowed {
+			log.Printf("[REQ #%04d] [EXTRACT-AI] quota exhausted subject=%s tier=%s", reqID, subjectKey, planStatus.Tier)
+			http.Error(w, "Limite diário de extração IA do seu plano atingido. Assine Plus ou Pro para continuar.", http.StatusPaymentRequired)
+			return
+		}
+
+		log.Printf("[REQ #%04d] [EXTRACT-AI] start job=%s tier=%s hd=%v ai_rem=%d provider=%s mode=%s rotate=%d has_crop=%v",
+			reqID, jobID, planStatus.Tier, hdMode, aiRemaining, s.extractor.ProviderName(), userParams.Mode, userParams.RotateDeg, userParams.Crop != nil)
+
+		aiStart := time.Now()
+		extractedImg, provider, cacheHit, err = s.aiCache.DoForOwner(ctx, subjectKey, cacheKey, func(callCtx context.Context) (image.Image, string, error) {
+			if hdExt, ok := s.extractor.(ai.HDTattooExtractor); ok {
+				return hdExt.ExtractTattooWithOptions(callCtx, oriented, ai.ExtractOptions{HD: hdMode})
+			}
+			return s.extractor.ExtractTattoo(callCtx, oriented)
+		})
+		if err != nil {
+			log.Printf("[REQ #%04d] [EXTRACT-AI] failed job=%s provider=%s err=%v", reqID, jobID, s.extractor.ProviderName(), err)
+			switch {
+			case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+				http.Error(w, "A extração com IA excedeu o tempo limite. Tente novamente.", http.StatusGatewayTimeout)
+			case errors.Is(err, ai.ErrRateLimited):
+				http.Error(w, "Limite temporário do provedor de IA atingido. Tente novamente em instantes.", http.StatusTooManyRequests)
+			case errors.Is(err, ai.ErrUpstreamAuth):
+				http.Error(w, "Chave da API de IA inválida ou sem permissão no servidor.", http.StatusBadGateway)
+			case errors.Is(err, ai.ErrNotConfigured):
+				http.Error(w, "Extração com IA não configurada no servidor.", http.StatusServiceUnavailable)
+			case errors.Is(err, ai.ErrInvalidAIImage):
+				http.Error(w, "A IA não retornou uma imagem válida para gerar o decalque.", http.StatusBadGateway)
+			default:
+				http.Error(w, "Não foi possível extrair o desenho com IA. Tente novamente.", http.StatusBadGateway)
+			}
+			return
+		}
+		extBounds := extractedImg.Bounds()
+		log.Printf("[REQ #%04d] [EXTRACT-AI] ai_done job=%s provider=%s hit=%v bounds=%dx%d elapsed=%dms",
+			reqID, jobID, provider, cacheHit, extBounds.Dx(), extBounds.Dy(), time.Since(aiStart).Milliseconds())
+	}
 
 	renderParams := userParams
 	renderParams.RotateDeg = 0
 	renderParams.Crop = nil
 	renderParams.RemoveBg = false
 	renderParams.EraseStrokes = nil
+	renderParams.HDMode = hdMode
 
 	res, aiPrep, err := stencil.ProcessImageContext(ctx, extractedImg, renderParams)
 	if err != nil {
@@ -812,11 +923,16 @@ func (s *Server) handleExtractAI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	aiJobID := s.jobs.Save(aiPrep)
+	aiJobID := s.jobs.SaveForOwner(subjectKey, aiPrep)
 	log.Printf("[REQ #%04d] [EXTRACT-AI] rendered ai_job=%s tier=%s algo=%s dims=%dx%d ink=%.1f%% total_ms=%d",
 		reqID, aiJobID, planStatus.Tier, res.Algorithm, res.WidthPx, res.HeightPx, res.InkCoveragePct, time.Since(started).Milliseconds())
 	w.Header().Set("X-Stencil-AI-Extracted", "true")
 	w.Header().Set("X-Stencil-AI-Remaining", strconv.Itoa(aiRemaining))
+	if cacheHit {
+		w.Header().Set("X-Stencil-AI-Cache", "hit")
+	} else {
+		w.Header().Set("X-Stencil-AI-Cache", "miss")
+	}
 	if provider != "" {
 		w.Header().Set("X-Stencil-AI-Provider", provider)
 	}
@@ -865,6 +981,7 @@ func writeStencilResponse(w http.ResponseWriter, jobID string, res *stencil.Resu
 	w.Header().Set("X-Stencil-Height-Px", strconv.Itoa(res.HeightPx))
 	w.Header().Set("X-Stencil-Tier", string(status.Tier))
 	w.Header().Set("X-Stencil-Locked", strconv.FormatBool(locked))
+	w.Header().Set("X-Stencil-HD", strconv.FormatBool(status.Entitlements.AllowHDExtract))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(pngBytes)
@@ -1003,8 +1120,10 @@ func (s *Server) withSecurityAndCORS(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 
-		// TODO(security): configure ALLOWED_ORIGINS and API authentication before public production deployment.
 		if len(s.allowedOrigins) == 0 {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 		} else {
@@ -1017,9 +1136,9 @@ func (s *Server) withSecurityAndCORS(next http.Handler) http.Handler {
 				}
 			}
 		}
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Otzi-Client-Id")
-		w.Header().Set("Access-Control-Expose-Headers", "X-Stencil-Job-Id, X-Stencil-Algorithm, X-Stencil-Source, X-Stencil-Ink-Pct, X-Stencil-Processing-Ms, X-Stencil-Width-Px, X-Stencil-Height-Px, X-Stencil-AI-Extracted, X-Stencil-AI-Provider, X-Stencil-Tier, X-Stencil-Locked, X-Stencil-AI-Remaining")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Stencil-Job-Id, X-Stencil-Algorithm, X-Stencil-Source, X-Stencil-Ink-Pct, X-Stencil-Processing-Ms, X-Stencil-Width-Px, X-Stencil-Height-Px, X-Stencil-AI-Extracted, X-Stencil-AI-Provider, X-Stencil-AI-Cache, X-Stencil-Tier, X-Stencil-Locked, X-Stencil-HD, X-Stencil-AI-Remaining")
 
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
