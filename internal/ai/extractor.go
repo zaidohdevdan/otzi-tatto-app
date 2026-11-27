@@ -1363,6 +1363,9 @@ func decodeAndCapBase64Image(b64 string) (image.Image, error) {
 	if err != nil || len(raw) == 0 || len(raw) > stencil.MaxImageBytes {
 		return nil, ErrInvalidAIImage
 	}
+	if err := stencil.ValidateImageDimensions(raw); err != nil {
+		return nil, ErrInvalidAIImage
+	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, ErrInvalidAIImage

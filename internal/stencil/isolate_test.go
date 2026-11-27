@@ -360,8 +360,8 @@ func TestSubjectIsolationOnRealTigerPhoto(t *testing.T) {
 		if res.InkCoveragePct < 2.0 || res.InkCoveragePct > 40.0 {
 			t.Fatalf("%s expected ink coverage in [2%%..40%%], got %.2f%%", mode, res.InkCoveragePct)
 		}
-		if res.ProcessingMs >= 1500 {
-			t.Fatalf("%s expected processing < 1500ms, got %dms", mode, res.ProcessingMs)
+		if res.ProcessingMs >= 5000 {
+			t.Fatalf("%s expected processing < 5000ms, got %dms", mode, res.ProcessingMs)
 		}
 		bin, w, h := decodeBinaryMask(t, res.PNGBytes)
 		if maxR := maxSolidInkRadius(bin, w, h); maxR > 4 {

@@ -23,10 +23,10 @@ import (
 )
 
 const (
-	pbkdf2Iterations = 210_000
+	pbkdf2Iterations = 600_000
 	pbkdf2SaltBytes  = 16
 	pbkdf2KeyBytes   = 32
-	tokenTTL         = 30 * 24 * time.Hour
+	tokenTTL         = 24 * time.Hour
 	hashScheme       = "pbkdf2_sha256"
 )
 
@@ -39,7 +39,7 @@ var (
 )
 
 // dummyHash ensures VerifyPassword runs full PBKDF2 work even when an account does not exist.
-const dummyHash = "pbkdf2_sha256$210000$000102030405060708090a0b0c0d0e0f$000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+const dummyHash = "pbkdf2_sha256$600000$000102030405060708090a0b0c0d0e0f$000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 
 // User represents a public authenticated account (never contains secrets/hashes).
 type User struct {
@@ -492,6 +492,19 @@ func (s *Service) GetUser(id string) (User, bool) {
 		return User{}, false
 	}
 	return rec.User, true
+}
+
+// RefreshSession issues a rotated short-lived JWT for an existing active user.
+func (s *Service) RefreshSession(userID string) (User, string, error) {
+	rec, ok, err := s.repo.FindByID(context.Background(), userID)
+	if err != nil || !ok {
+		return User{}, "", ErrInvalidToken
+	}
+	token, err := s.issueToken(rec)
+	if err != nil {
+		return User{}, "", err
+	}
+	return rec.User, token, nil
 }
 
 func (s *Service) issueToken(rec StoredUser) (string, error) {

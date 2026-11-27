@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import Purchases from 'react-native-purchases';
 import { StencilApiError, subscribePlan, syncBilling } from './stencilApi';
 import { BillingMode, PlanStatus, PlanTier } from './types';
 
@@ -55,13 +56,9 @@ async function defaultPurchasesLoader(): Promise<PurchasesSDK | null> {
     return globalHook;
   }
   try {
-    const pkgName = 'react-native-purchases';
-    const mod = (await import(pkgName)) as {
-      default?: PurchasesSDK;
-    } & Partial<PurchasesSDK>;
-    const candidate = mod.default ?? (mod as PurchasesSDK);
+    const candidate = Purchases as unknown as Partial<PurchasesSDK>;
     if (candidate && typeof candidate.configure === 'function') {
-      return candidate;
+      return candidate as PurchasesSDK;
     }
     return null;
   } catch {

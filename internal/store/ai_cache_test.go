@@ -77,6 +77,7 @@ func TestAICacheHitExpirationEvictionAndSingleflight(t *testing.T) {
 	}
 
 	// Eviction when exceeding maxSize=2.
+	now = now.Add(time.Second)
 	key2 := HashImageKey(makeCacheTestImg(32, 32, 2), false)
 	key3 := HashImageKey(makeCacheTestImg(32, 32, 3), false)
 	_, _, _, _ = cache.Do(context.Background(), key2, func(_ context.Context) (image.Image, string, error) {

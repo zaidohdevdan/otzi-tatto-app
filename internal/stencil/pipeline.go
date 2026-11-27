@@ -15,12 +15,33 @@ import (
 const (
 	// MaxImageBytes enforces the 10 MB upload limit.
 	MaxImageBytes = 10 * 1024 * 1024
+	// MaxImageDimension caps single-axis pixel dimensions before full decode (anti-decompression-bomb).
+	MaxImageDimension = 8192
+	// MaxImagePixels caps total decoded pixel count (36 MP ≈ 144 MB transient RGBA buffer).
+	MaxImagePixels = 36_000_000
 )
 
 var (
-	ErrImageTooLarge = errors.New("a imagem excede o limite de 10 MB")
-	ErrInvalidImage  = errors.New("formato de imagem inválido ou corrompido")
+	ErrImageTooLarge           = errors.New("a imagem excede o limite de 10 MB")
+	ErrImageDimensionsTooLarge = errors.New("dimensões da imagem excedem o limite seguro (máx. 8192px / 36 MP)")
+	ErrInvalidImage            = errors.New("formato de imagem inválido ou corrompido")
 )
+
+// ValidateImageDimensions inspects only the image header via image.DecodeConfig
+// before allocating full pixel buffers, blocking decompression-bomb payloads.
+func ValidateImageDimensions(raw []byte) error {
+	if len(raw) == 0 {
+		return ErrInvalidImage
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return ErrInvalidImage
+	}
+	if cfg.Width > MaxImageDimension || cfg.Height > MaxImageDimension || int64(cfg.Width)*int64(cfg.Height) > MaxImagePixels {
+		return ErrImageDimensionsTooLarge
+	}
+	return nil
+}
 
 // DecodeAndOrient decodes JPEG/PNG/GIF images and applies EXIF orientation if present.
 func DecodeAndOrient(r io.Reader) (image.Image, error) {
@@ -30,6 +51,9 @@ func DecodeAndOrient(r io.Reader) (image.Image, error) {
 	}
 	if len(raw) > MaxImageBytes {
 		return nil, ErrImageTooLarge
+	}
+	if err := ValidateImageDimensions(raw); err != nil {
+		return nil, err
 	}
 
 	orientation := readJPEGExifOrientation(raw)

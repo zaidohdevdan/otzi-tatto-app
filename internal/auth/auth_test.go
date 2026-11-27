@@ -1,8 +1,12 @@
 package auth
 
 import (
+	"crypto/pbkdf2"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -83,10 +87,36 @@ func TestValidationAndTokenSecurity(t *testing.T) {
 		t.Fatalf("expected ErrInvalidToken for tampered token, got %v", err)
 	}
 
-	// Expired token must fail.
-	svc.nowFn = func() time.Time { return now.Add(31 * 24 * time.Hour) }
+	// Token stays valid within 24h TTL and expires strictly after 24h.
+	svc.nowFn = func() time.Time { return now.Add(23 * time.Hour) }
+	if _, err := svc.VerifyToken(token); err != nil {
+		t.Fatalf("expected token valid at 23h, got %v", err)
+	}
+	svc.nowFn = func() time.Time { return now.Add(24*time.Hour + time.Minute) }
 	if _, err := svc.VerifyToken(token); !errors.Is(err, ErrInvalidToken) {
-		t.Fatalf("expected ErrInvalidToken after expiry, got %v", err)
+		t.Fatalf("expected ErrInvalidToken after 24h expiry, got %v", err)
+	}
+
+	// Password hashing uses 600,000 PBKDF2 iterations and preserves verification of legacy 210,000-iteration hashes.
+	hashed, err := HashPassword("senhaForte123")
+	if err != nil {
+		t.Fatalf("HashPassword failed: %v", err)
+	}
+	if !strings.HasPrefix(hashed, "pbkdf2_sha256$600000$") {
+		t.Fatalf("expected 600000 PBKDF2 iterations prefix, got %q", hashed)
+	}
+	if !VerifyPassword(hashed, "senhaForte123") {
+		t.Fatal("expected VerifyPassword to validate newly hashed password")
+	}
+
+	legacySalt := []byte("0123456789abcdef")
+	legacyDK, err := pbkdf2.Key(sha256.New, "senhaForte123", legacySalt, 210_000, pbkdf2KeyBytes)
+	if err != nil {
+		t.Fatalf("legacy pbkdf2.Key failed: %v", err)
+	}
+	legacyHash := "pbkdf2_sha256$210000$" + hex.EncodeToString(legacySalt) + "$" + hex.EncodeToString(legacyDK)
+	if !VerifyPassword(legacyHash, "senhaForte123") {
+		t.Fatal("expected VerifyPassword backward compatibility with legacy 210000-iteration hash")
 	}
 }
 

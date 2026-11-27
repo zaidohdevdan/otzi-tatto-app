@@ -117,6 +117,10 @@ export default function App() {
         try {
           const me = await fetchMe();
           if (!active) return;
+          if (me.token) {
+            setAuthToken(me.token);
+            await saveAuthSession({ token: me.token, user: me.user });
+          }
           setUser(me.user);
           setPlan(me.plan);
           void initBilling(me.user.id);
@@ -287,8 +291,49 @@ export default function App() {
     [params, runReprocess]
   );
 
+  const openPaywall = useCallback(
+    (reason?: string) => {
+      setPreviousRoute(route === 'preview' ? 'preview' : 'home');
+      setPaywallReason(reason ?? null);
+      setPaywallError(null);
+      setRestoreMessage(null);
+      setRoute('paywall');
+    },
+    [route]
+  );
+
+  const openAuth = useCallback(
+    (opts?: {
+      mode?: AuthMode;
+      reason?: string;
+      returnTo?: 'home' | 'preview' | 'paywall';
+    }) => {
+      const fallbackReturn: 'home' | 'preview' | 'paywall' =
+        route === 'paywall'
+          ? 'paywall'
+          : route === 'preview'
+            ? 'preview'
+            : 'home';
+      setAuthInitialMode(opts?.mode ?? 'login');
+      setAuthReason(opts?.reason ?? null);
+      setAuthError(null);
+      setAuthReturnRoute(opts?.returnTo ?? fallbackReturn);
+      setRoute('auth');
+    },
+    [route]
+  );
+
   const handleExtractAI = useCallback(async () => {
     if (!capturedImage || !stencil) return;
+    if (!user) {
+      openAuth({
+        mode: 'register',
+        reason:
+          'Crie uma conta gratuita ou entre para extrair a arte da pele com IA.',
+        returnTo: 'preview',
+      });
+      return;
+    }
     const nextAiParams: StencilParams = {
       ...params,
       removeBg: false,
@@ -324,6 +369,18 @@ export default function App() {
       setStencil({ ...result, aiExtracted: true });
     } catch (err: unknown) {
       if (seq !== requestSeqRef.current) return;
+      if (err instanceof StencilApiError && err.status === 401) {
+        setAuthToken(null);
+        setUser(null);
+        void saveAuthSession(null);
+        openAuth({
+          mode: 'login',
+          reason:
+            'Sua sessão expirou. Entre novamente para usar a extração com IA.',
+          returnTo: 'preview',
+        });
+        return;
+      }
       setError(
         err instanceof StencilApiError
           ? err.message
@@ -335,7 +392,16 @@ export default function App() {
         setAiExtracting(false);
       }
     }
-  }, [capturedImage, stencil, params, aiJobId, originalJobId, runReprocess]);
+  }, [
+    capturedImage,
+    stencil,
+    user,
+    openAuth,
+    params,
+    aiJobId,
+    originalJobId,
+    runReprocess,
+  ]);
 
   const handleUseOriginal = useCallback(async () => {
     if (!capturedImage || !originalJobId) return;
@@ -361,38 +427,6 @@ export default function App() {
     setAiJobId(null);
     setError(null);
   }, []);
-
-  const openPaywall = useCallback(
-    (reason?: string) => {
-      setPreviousRoute(route === 'preview' ? 'preview' : 'home');
-      setPaywallReason(reason ?? null);
-      setPaywallError(null);
-      setRestoreMessage(null);
-      setRoute('paywall');
-    },
-    [route]
-  );
-
-  const openAuth = useCallback(
-    (opts?: {
-      mode?: AuthMode;
-      reason?: string;
-      returnTo?: 'home' | 'preview' | 'paywall';
-    }) => {
-      const fallbackReturn: 'home' | 'preview' | 'paywall' =
-        route === 'paywall'
-          ? 'paywall'
-          : route === 'preview'
-            ? 'preview'
-            : 'home';
-      setAuthInitialMode(opts?.mode ?? 'login');
-      setAuthReason(opts?.reason ?? null);
-      setAuthError(null);
-      setAuthReturnRoute(opts?.returnTo ?? fallbackReturn);
-      setRoute('auth');
-    },
-    [route]
-  );
 
   const handleSelectTier = useCallback(
     async (tier: PlanTier) => {

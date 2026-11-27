@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Go + PostgreSQL)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: otzi
+          POSTGRES_USER: otzi
+          POSTGRES_PASSWORD: otzi_ci_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U otzi -d otzi"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run Go test suite
+        env:
+          OTZI_TEST_DATABASE_URL: postgres://otzi:otzi_ci_test_password@127.0.0.1:5432/otzi?sslmode=disable
+        run: |
+          go test -p 1 -race -count=1 ./internal/ai/... ./internal/auth/... ./internal/billing/... ./internal/db/... ./internal/http/... ./internal/plan/... ./internal/store/... ./cmd/...
+          go test -count=1 ./internal/stencil/...
+
+      - name: Build production API Docker image
+        run: docker build -t otzi-api:ci .
+
+  mobile:
+    name: Mobile (Lint, Format, TypeScript, Jest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run mobile quality checks
+        run: npm run check

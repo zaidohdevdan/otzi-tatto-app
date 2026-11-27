@@ -757,27 +757,16 @@ func TestSaaSTierLockingWatermarkAndSubscriptionFlow(t *testing.T) {
 	}
 	jobID := demoRec.Header().Get("X-Stencil-Job-Id")
 
-	// 5. Demo enforces 3 distinct AI extractions/day and blocks the 4th with 402.
-	for i, rot := range []int{0, 90, 180} {
-		aiReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", strings.NewReader(fmt.Sprintf(`{"rotate_deg":%d}`, rot)))
-		aiReq.Header.Set("Content-Type", "application/json")
-		aiReq.Header.Set("X-Otzi-Client-Id", cid)
-		aiRec := httptest.NewRecorder()
-		srv.ServeHTTP(aiRec, aiReq)
-		if aiRec.Code != http.StatusOK {
-			t.Fatalf("demo extract-ai %d expected 200, got %d: %s", i+1, aiRec.Code, aiRec.Body.String())
-		}
-	}
-	blockedAI := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", strings.NewReader(`{"rotate_deg":270}`))
-	blockedAI.Header.Set("Content-Type", "application/json")
-	blockedAI.Header.Set("X-Otzi-Client-Id", cid)
-	blockedAIRec := httptest.NewRecorder()
-	srv.ServeHTTP(blockedAIRec, blockedAI)
-	if blockedAIRec.Code != http.StatusPaymentRequired {
-		t.Fatalf("expected 402 on 4th demo extract-ai, got %d: %s", blockedAIRec.Code, blockedAIRec.Body.String())
+	// 5. Anonymous callers are rejected (401) from /extract-ai to prevent client-id quota spoofing.
+	anonAIReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", nil)
+	anonAIReq.Header.Set("X-Otzi-Client-Id", cid)
+	anonAIRec := httptest.NewRecorder()
+	srv.ServeHTTP(anonAIRec, anonAIReq)
+	if anonAIRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on anonymous extract-ai, got %d: %s", anonAIRec.Code, anonAIRec.Body.String())
 	}
 
-	// 6. Auth endpoints: register, /me (200 & 401), login (200 & 401).
+	// 6. Auth endpoints: register, /me (200 with rotated token & 401), login (200 & 401).
 	regReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", strings.NewReader(`{"name":"Lucas Silva","email":"lucas@studio.com","password":"password123"}`))
 	regReq.Header.Set("Content-Type", "application/json")
 	regRec := httptest.NewRecorder()
@@ -796,7 +785,29 @@ func TestSaaSTierLockingWatermarkAndSubscriptionFlow(t *testing.T) {
 		t.Fatalf("unexpected register payload: %v (%s)", err, regRec.Body.String())
 	}
 
-	// /me rejects unauthenticated and bogus token, accepts valid Bearer token.
+	// 7. Authenticated Demo user enforces 3 distinct AI extractions/day on their guest job and blocks the 4th with 402.
+	for i, rot := range []int{0, 90, 180} {
+		aiReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", strings.NewReader(fmt.Sprintf(`{"rotate_deg":%d}`, rot)))
+		aiReq.Header.Set("Content-Type", "application/json")
+		aiReq.Header.Set("Authorization", "Bearer "+regPayload.Token)
+		aiReq.Header.Set("X-Otzi-Client-Id", cid)
+		aiRec := httptest.NewRecorder()
+		srv.ServeHTTP(aiRec, aiReq)
+		if aiRec.Code != http.StatusOK {
+			t.Fatalf("demo extract-ai %d expected 200, got %d: %s", i+1, aiRec.Code, aiRec.Body.String())
+		}
+	}
+	blockedAI := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", strings.NewReader(`{"rotate_deg":270}`))
+	blockedAI.Header.Set("Content-Type", "application/json")
+	blockedAI.Header.Set("Authorization", "Bearer "+regPayload.Token)
+	blockedAI.Header.Set("X-Otzi-Client-Id", cid)
+	blockedAIRec := httptest.NewRecorder()
+	srv.ServeHTTP(blockedAIRec, blockedAI)
+	if blockedAIRec.Code != http.StatusPaymentRequired {
+		t.Fatalf("expected 402 on 4th demo extract-ai, got %d: %s", blockedAIRec.Code, blockedAIRec.Body.String())
+	}
+
+	// /me rejects unauthenticated and bogus token, accepts valid Bearer token and rotates token.
 	meNoAuth := httptest.NewRecorder()
 	srv.ServeHTTP(meNoAuth, httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil))
 	if meNoAuth.Code != http.StatusUnauthorized {
@@ -833,7 +844,7 @@ func TestSaaSTierLockingWatermarkAndSubscriptionFlow(t *testing.T) {
 		t.Fatalf("expected 200 on valid login, got %d: %s", goodLoginRec.Code, goodLoginRec.Body.String())
 	}
 
-	// 7. Authenticated Subscribe to Plus -> unlocks all styles and clears watermark/lock!
+	// 8. Authenticated Subscribe to Plus -> unlocks all styles and clears watermark/lock!
 	subReq := httptest.NewRequest(http.MethodPost, "/api/v1/plan/subscribe", strings.NewReader(`{"tier":"plus"}`))
 	subReq.Header.Set("Content-Type", "application/json")
 	subReq.Header.Set("Authorization", "Bearer "+regPayload.Token)
@@ -1102,7 +1113,7 @@ func TestProTierHDExtractionAndEnforcement(t *testing.T) {
 func TestExtractAIDeterministicBypassForCleanPaper(t *testing.T) {
 	hdExt := &mockHDExtractor{img: image.NewNRGBA(image.Rect(0, 0, 160, 160))}
 	srv := NewServerWithExtractor(store.NewJobStore(5*time.Minute, 10), hdExt)
-	const cid = "clean_paper_bypass_1"
+	token := mustRegisterAndSubscribe(t, srv, "clean-paper@otzi.test", "demo")
 
 	// Upload clean paper line art (white background -> SourcePaper).
 	body, ct := createMultipartBody(t, "image", "paper.png", createSamplePNG(t, 300, 300), map[string]string{
@@ -1111,7 +1122,7 @@ func TestExtractAIDeterministicBypassForCleanPaper(t *testing.T) {
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", body)
 	req.Header.Set("Content-Type", ct)
-	req.Header.Set("X-Otzi-Client-Id", cid)
+	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -1120,7 +1131,7 @@ func TestExtractAIDeterministicBypassForCleanPaper(t *testing.T) {
 	jobID := rec.Header().Get("X-Stencil-Job-Id")
 
 	aiReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", nil)
-	aiReq.Header.Set("X-Otzi-Client-Id", cid)
+	aiReq.Header.Set("Authorization", "Bearer "+token)
 	aiRec := httptest.NewRecorder()
 	srv.ServeHTTP(aiRec, aiReq)
 	if aiRec.Code != http.StatusOK {
@@ -1140,7 +1151,7 @@ func TestExtractAIDeterministicBypassForCleanPaper(t *testing.T) {
 func TestExtractAIServerCacheDeduplicatesByContentHash(t *testing.T) {
 	hdExt := &mockHDExtractor{img: image.NewNRGBA(image.Rect(0, 0, 160, 160))}
 	srv := NewServerWithExtractor(store.NewJobStore(5*time.Minute, 10), hdExt)
-	const cid = "ai_cache_dedup_1"
+	token := mustRegisterAndSubscribe(t, srv, "ai-cache@otzi.test", "demo")
 
 	// Upload skin photo twice as two separate jobs -> identical pixels should hit server AI cache.
 	uploadPhoto := func() string {
@@ -1150,7 +1161,7 @@ func TestExtractAIServerCacheDeduplicatesByContentHash(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", body)
 		req.Header.Set("Content-Type", ct)
-		req.Header.Set("X-Otzi-Client-Id", cid)
+		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -1163,7 +1174,7 @@ func TestExtractAIServerCacheDeduplicatesByContentHash(t *testing.T) {
 	job2 := uploadPhoto()
 
 	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+job1+"/extract-ai", nil)
-	req1.Header.Set("X-Otzi-Client-Id", cid)
+	req1.Header.Set("Authorization", "Bearer "+token)
 	rec1 := httptest.NewRecorder()
 	srv.ServeHTTP(rec1, req1)
 	if rec1.Code != http.StatusOK {
@@ -1176,7 +1187,7 @@ func TestExtractAIServerCacheDeduplicatesByContentHash(t *testing.T) {
 
 	// Second extraction on a different job with the exact same photo hits SHA-256 AI cache -> 0 LLM calls, 0 quota spent!
 	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+job2+"/extract-ai", nil)
-	req2.Header.Set("X-Otzi-Client-Id", cid)
+	req2.Header.Set("Authorization", "Bearer "+token)
 	rec2 := httptest.NewRecorder()
 	srv.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusOK {

@@ -2,11 +2,15 @@ package stencil
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
 	"testing"
+	"time"
 )
 
 func makeSyntheticLineArt(w, h int, shadowed bool) *image.NRGBA {
@@ -237,6 +241,49 @@ func TestHDModeSupersamplingAndRePrepare(t *testing.T) {
 	}
 	if resStd.WidthPx != Width80mmPx || len(resStd.PNGBytes) == 0 {
 		t.Fatalf("unexpected standard stencil dimensions: width=%d", resStd.WidthPx)
+	}
+}
+
+func makeOversizedPNGHeader(width, height uint32) []byte {
+	var buf bytes.Buffer
+	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	var ihdrData [13]byte
+	binary.BigEndian.PutUint32(ihdrData[0:4], width)
+	binary.BigEndian.PutUint32(ihdrData[4:8], height)
+	ihdrData[8] = 8 // bit depth
+	ihdrData[9] = 6 // RGBA
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(ihdrData)))
+	buf.Write(lenBuf[:])
+	buf.WriteString("IHDR")
+	buf.Write(ihdrData[:])
+	crc := crc32.NewIEEE()
+	_, _ = crc.Write([]byte("IHDR"))
+	_, _ = crc.Write(ihdrData[:])
+	var crcBuf [4]byte
+	binary.BigEndian.PutUint32(crcBuf[:], crc.Sum32())
+	buf.Write(crcBuf[:])
+	return buf.Bytes()
+}
+
+func TestDecodeConfigRejectsOversizedDimensionsBeforeDecode(t *testing.T) {
+	bombPNG := makeOversizedPNGHeader(16384, 16384)
+	if err := ValidateImageDimensions(bombPNG); !errors.Is(err, ErrImageDimensionsTooLarge) {
+		t.Fatalf("expected ErrImageDimensionsTooLarge from ValidateImageDimensions, got %v", err)
+	}
+
+	// 8000x8000 passes MaxImageDimension (8192) on single axis, but 64MP exceeds MaxImagePixels (36MP).
+	wideBomb := makeOversizedPNGHeader(8000, 8000)
+	if err := ValidateImageDimensions(wideBomb); !errors.Is(err, ErrImageDimensionsTooLarge) {
+		t.Fatalf("expected ErrImageDimensionsTooLarge for 64MP image, got %v", err)
+	}
+
+	started := time.Now()
+	if _, _, err := Process(bytes.NewReader(bombPNG), Params{PrinterWidthMM: 58}); !errors.Is(err, ErrImageDimensionsTooLarge) {
+		t.Fatalf("expected ErrImageDimensionsTooLarge from Process, got %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 200*time.Millisecond {
+		t.Fatalf("expected fast DecodeConfig rejection before decode, took %v", elapsed)
 	}
 }
 

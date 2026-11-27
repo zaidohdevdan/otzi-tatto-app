@@ -671,6 +671,7 @@ export async function loginAccount(input: {
 }
 
 export async function fetchMe(): Promise<{
+  token?: string;
   user: AuthUser;
   plan: PlanStatus;
 }> {
@@ -686,7 +687,12 @@ export async function fetchMe(): Promise<{
     );
   }
   const raw = (await response.json()) as Record<string, unknown>;
+  const freshToken =
+    typeof raw.token === 'string' && raw.token.length > 0
+      ? raw.token
+      : undefined;
   return {
+    ...(freshToken ? { token: freshToken } : {}),
     user: parseAuthUserPayload(raw.user),
     plan: parsePlanStatusPayload(raw.plan),
   };

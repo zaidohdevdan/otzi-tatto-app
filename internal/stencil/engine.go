@@ -79,6 +79,9 @@ func decodeCappedOriented(r io.Reader) (image.Image, error) {
 	if len(raw) > MaxImageBytes {
 		return nil, ErrImageTooLarge
 	}
+	if err := ValidateImageDimensions(raw); err != nil {
+		return nil, err
+	}
 	orientation := readJPEGExifOrientation(raw)
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {

@@ -301,10 +301,17 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	planStatus := s.withBillingMode(s.plans.GetStatus(subjectKey))
+	_, freshToken, err := s.auth.RefreshSession(user.ID)
+	if err != nil {
+		log.Printf("[REQ #%04d] [AUTH] me token refresh failed user=%s err=%v", reqID, user.ID, err)
+		http.Error(w, "Sessão expirada ou inválida. Faça login novamente.", http.StatusUnauthorized)
+		return
+	}
 	log.Printf("[REQ #%04d] [AUTH] me subject=%s tier=%s", reqID, subjectKey, planStatus.Tier)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user": user,
-		"plan": planStatus,
+		"token": freshToken,
+		"user":  user,
+		"plan":  planStatus,
 	})
 }
 
@@ -618,7 +625,7 @@ func (s *Server) handleCreateStencil(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 			http.Error(w, "O processamento excedeu o tempo limite.", http.StatusGatewayTimeout)
-		case errors.Is(err, stencil.ErrImageTooLarge):
+		case errors.Is(err, stencil.ErrImageTooLarge), errors.Is(err, stencil.ErrImageDimensionsTooLarge):
 			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
 		case errors.Is(err, stencil.ErrInvalidImage):
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -762,9 +769,14 @@ func (s *Server) handleExtractAI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	subjectKey, _, authErr := s.resolveIdentity(r)
+	subjectKey, user, authErr := s.resolveIdentity(r)
 	if authErr != nil {
 		http.Error(w, "Sessão expirada ou inválida. Faça login novamente.", http.StatusUnauthorized)
+		return
+	}
+	if user == nil {
+		log.Printf("[REQ #%04d] [EXTRACT-AI] anonymous denied subject=%s", reqID, subjectKey)
+		http.Error(w, "Crie uma conta gratuita ou faça login para extrair tatuagens com IA.", http.StatusUnauthorized)
 		return
 	}
 

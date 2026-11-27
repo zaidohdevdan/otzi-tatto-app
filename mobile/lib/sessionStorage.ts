@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import { File as ExpoFile, Paths } from 'expo-file-system';
+import * as SecureStore from 'expo-secure-store';
 import { AuthSession, AuthUser } from './types';
 
 const SESSION_FILENAME = 'otzi-session.json';
@@ -28,24 +29,14 @@ async function getSecureStore(): Promise<SecureStoreModule | null> {
   if (hook) {
     return hook;
   }
-  try {
-    const pkgName = 'expo-secure-store';
-    const mod = (await import(pkgName)) as Partial<SecureStoreModule> & {
-      default?: Partial<SecureStoreModule>;
-    };
-    const candidate = mod.default ?? mod;
-    if (
-      candidate &&
-      typeof candidate.getItemAsync === 'function' &&
-      typeof candidate.setItemAsync === 'function' &&
-      typeof candidate.deleteItemAsync === 'function'
-    ) {
-      return candidate as SecureStoreModule;
-    }
-    return null;
-  } catch {
-    return null;
+  if (
+    typeof SecureStore.getItemAsync === 'function' &&
+    typeof SecureStore.setItemAsync === 'function' &&
+    typeof SecureStore.deleteItemAsync === 'function'
+  ) {
+    return SecureStore;
   }
+  return null;
 }
 
 function createDeviceId(): string {

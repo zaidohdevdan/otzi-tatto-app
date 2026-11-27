@@ -76,3 +76,29 @@ jest.mock('lucide-react-native', () => {
     }
   );
 });
+
+const mockSecureStoreMap = new Map<string, string>();
+jest.mock('expo-secure-store', () => ({
+  getItemAsync: jest.fn(async (key: string) =>
+    mockSecureStoreMap.has(key) ? (mockSecureStoreMap.get(key) ?? null) : null
+  ),
+  setItemAsync: jest.fn(async (key: string, value: string) => {
+    mockSecureStoreMap.set(key, value);
+  }),
+  deleteItemAsync: jest.fn(async (key: string) => {
+    mockSecureStoreMap.delete(key);
+  }),
+  isAvailableAsync: jest.fn(async () => true),
+}));
+
+jest.mock('react-native-purchases', () => ({
+  __esModule: true,
+  default: {
+    configure: jest.fn(),
+    logIn: jest.fn().mockResolvedValue({}),
+    logOut: jest.fn().mockResolvedValue({}),
+    getOfferings: jest.fn().mockResolvedValue({ current: null }),
+    purchasePackage: jest.fn(),
+    restorePurchases: jest.fn().mockResolvedValue({}),
+  },
+}));
