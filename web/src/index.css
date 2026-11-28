@@ -103,6 +103,21 @@ a,
   opacity: 0.72;
 }
 
+@keyframes otzi-hero-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.otzi-hero-enter {
+  animation: otzi-hero-enter 280ms var(--ease-out) both;
+}
+
 /* Safe area helpers */
 .safe-top {
   padding-top: max(0.75rem, env(safe-area-inset-top, 0px));
@@ -149,5 +164,8 @@ a,
     transition-duration: 0.01ms !important;
     transform: none !important;
     filter: none !important;
+  }
+  .otzi-hero-enter {
+    animation: none !important;
   }
 }

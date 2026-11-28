@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { Toaster, toast } from 'sonner';
-import { AuthDrawer, AuthMode } from '@/features/auth/AuthDrawer';
+import type { AuthMode } from '@/features/auth/AuthDrawer';
 import { HomeCapture } from '@/features/capture/HomeCapture';
-import { PaywallDrawer } from '@/features/paywall/PaywallDrawer';
-import { SacDrawer } from '@/features/sac/SacDrawer';
-import { StencilStudio } from '@/features/studio/StencilStudio';
 import { prepareCapturedFile } from '@/lib/capture';
 import {
   buildSampleFile,
@@ -36,6 +40,26 @@ import {
   StencilParams,
   StencilResult,
 } from '@/lib/types';
+
+const loadStencilStudio = () => import('@/features/studio/StencilStudio');
+const StencilStudio = lazy(() =>
+  loadStencilStudio().then((m) => ({ default: m.StencilStudio }))
+);
+const AuthDrawer = lazy(() =>
+  import('@/features/auth/AuthDrawer').then((m) => ({
+    default: m.AuthDrawer,
+  }))
+);
+const PaywallDrawer = lazy(() =>
+  import('@/features/paywall/PaywallDrawer').then((m) => ({
+    default: m.PaywallDrawer,
+  }))
+);
+const SacDrawer = lazy(() =>
+  import('@/features/sac/SacDrawer').then((m) => ({
+    default: m.SacDrawer,
+  }))
+);
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -74,17 +98,20 @@ export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [plan, setPlan] = useState<PlanStatus>(DEFAULT_DEMO_PLAN);
 
+  const [authMounted, setAuthMounted] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>('login');
   const [authReason, setAuthReason] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
 
+  const [paywallMounted, setPaywallMounted] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
   const [paywallReason, setPaywallReason] = useState<string | null>(null);
   const [subscribing, setSubscribing] = useState(false);
   const [pendingTier, setPendingTier] = useState<PlanTier | null>(null);
 
+  const [sacMounted, setSacMounted] = useState(false);
   const [sacOpen, setSacOpen] = useState(false);
   const [syncingBilling, setSyncingBilling] = useState(false);
   const [installEvent, setInstallEvent] =
@@ -234,6 +261,7 @@ export function App() {
     ) => {
       setCapturing(true);
       setCaptureError(null);
+      void loadStencilStudio();
       const nextParams: StencilParams = {
         ...DEFAULT_PARAMS,
         mode: initialMode,
@@ -269,6 +297,7 @@ export function App() {
     async (sample: StudioDemoSample) => {
       setCapturing(true);
       setCaptureError(null);
+      void loadStencilStudio();
       try {
         const file = await buildSampleFile(sample.id);
         await handleSelectFile(file, sample.recommendedMode);
@@ -317,6 +346,7 @@ export function App() {
   );
 
   const openAuth = useCallback((mode: AuthMode = 'login', reason?: string) => {
+    setAuthMounted(true);
     setAuthMode(mode);
     setAuthReason(reason ?? null);
     setAuthError(null);
@@ -324,8 +354,14 @@ export function App() {
   }, []);
 
   const openPaywall = useCallback((reason?: string) => {
+    setPaywallMounted(true);
     setPaywallReason(reason ?? null);
     setPaywallOpen(true);
+  }, []);
+
+  const openSac = useCallback(() => {
+    setSacMounted(true);
+    setSacOpen(true);
   }, []);
 
   const runAIOperation = useCallback(
@@ -609,29 +645,37 @@ export function App() {
       />
 
       {route === 'studio' && captured ? (
-        <StencilStudio
-          originalUrl={captured.previewUrl}
-          stencil={stencil}
-          params={params}
-          loading={processing}
-          aiExtracting={aiExtracting}
-          aiTask={aiTask}
-          hasAiCache={Boolean(aiJobId)}
-          hasBgCache={Boolean(bgJobId)}
-          planTier={plan.tier}
-          plan={plan}
-          user={user}
-          error={studioError}
-          onChangeParams={handleChangeParams}
-          onCommitThreshold={handleCommitThreshold}
-          onExtractAI={() => void runAIOperation('extract')}
-          onRemoveBgAI={() => void runAIOperation('remove_bg')}
-          onUseOriginal={() => void handleUseOriginal()}
-          onOpenPaywall={openPaywall}
-          onOpenAuth={() => openAuth('login')}
-          onOpenSac={() => setSacOpen(true)}
-          onRetake={handleRetake}
-        />
+        <Suspense
+          fallback={
+            <div className="flex h-[100dvh] items-center justify-center bg-[#070607] text-xs font-medium text-stone-400">
+              Abrindo estúdio…
+            </div>
+          }
+        >
+          <StencilStudio
+            originalUrl={captured.previewUrl}
+            stencil={stencil}
+            params={params}
+            loading={processing}
+            aiExtracting={aiExtracting}
+            aiTask={aiTask}
+            hasAiCache={Boolean(aiJobId)}
+            hasBgCache={Boolean(bgJobId)}
+            planTier={plan.tier}
+            plan={plan}
+            user={user}
+            error={studioError}
+            onChangeParams={handleChangeParams}
+            onCommitThreshold={handleCommitThreshold}
+            onExtractAI={() => void runAIOperation('extract')}
+            onRemoveBgAI={() => void runAIOperation('remove_bg')}
+            onUseOriginal={() => void handleUseOriginal()}
+            onOpenPaywall={openPaywall}
+            onOpenAuth={() => openAuth('login')}
+            onOpenSac={openSac}
+            onRetake={handleRetake}
+          />
+        </Suspense>
       ) : (
         <HomeCapture
           planTier={plan.tier}
@@ -645,64 +689,76 @@ export function App() {
           }}
           onOpenAuth={() => openAuth('login')}
           onOpenPaywall={() => openPaywall()}
-          onOpenSac={() => setSacOpen(true)}
+          onOpenSac={openSac}
           onSelectFile={(f) => void handleSelectFile(f)}
           onSelectSample={(sample) => void handleSelectSample(sample)}
         />
       )}
 
-      <AuthDrawer
-        open={authOpen}
-        onOpenChange={setAuthOpen}
-        initialMode={authMode}
-        reason={authReason}
-        loading={authLoading}
-        error={authError}
-        user={user}
-        plan={plan}
-        onLogin={(input) => void completeAuth(loginAccount(input))}
-        onRegister={(input) => void completeAuth(registerAccount(input))}
-        onLogout={() => void handleLogout()}
-        onSyncBilling={() => void handleSyncBilling()}
-        onDeleteAccount={() => void handleDeleteAccount()}
-      />
+      {authMounted ? (
+        <Suspense fallback={null}>
+          <AuthDrawer
+            open={authOpen}
+            onOpenChange={setAuthOpen}
+            initialMode={authMode}
+            reason={authReason}
+            loading={authLoading}
+            error={authError}
+            user={user}
+            plan={plan}
+            onLogin={(input) => void completeAuth(loginAccount(input))}
+            onRegister={(input) => void completeAuth(registerAccount(input))}
+            onLogout={() => void handleLogout()}
+            onSyncBilling={() => void handleSyncBilling()}
+            onDeleteAccount={() => void handleDeleteAccount()}
+          />
+        </Suspense>
+      ) : null}
 
-      <PaywallDrawer
-        open={paywallOpen}
-        onOpenChange={setPaywallOpen}
-        plan={plan}
-        user={user}
-        reason={paywallReason}
-        loading={subscribing}
-        restoring={syncingBilling}
-        onSelectTier={(t) => void handleSelectTier(t)}
-        onSyncBilling={() => void handleSyncBilling()}
-        onOpenAuth={() => {
-          setPaywallOpen(false);
-          openAuth('login');
-        }}
-        onTrySample={
-          route === 'home'
-            ? () => {
-                setPaywallOpen(false);
-                void handleSelectSample(STUDIO_DEMO_SAMPLES[0]);
-              }
-            : undefined
-        }
-      />
+      {paywallMounted ? (
+        <Suspense fallback={null}>
+          <PaywallDrawer
+            open={paywallOpen}
+            onOpenChange={setPaywallOpen}
+            plan={plan}
+            user={user}
+            reason={paywallReason}
+            loading={subscribing}
+            restoring={syncingBilling}
+            onSelectTier={(t) => void handleSelectTier(t)}
+            onSyncBilling={() => void handleSyncBilling()}
+            onOpenAuth={() => {
+              setPaywallOpen(false);
+              openAuth('login');
+            }}
+            onTrySample={
+              route === 'home'
+                ? () => {
+                    setPaywallOpen(false);
+                    void handleSelectSample(STUDIO_DEMO_SAMPLES[0]);
+                  }
+                : undefined
+            }
+          />
+        </Suspense>
+      ) : null}
 
-      <SacDrawer
-        open={sacOpen}
-        onOpenChange={setSacOpen}
-        user={user}
-        plan={plan}
-        syncing={syncingBilling}
-        onSyncBilling={() => void handleSyncBilling()}
-        onOpenAuth={() => {
-          setSacOpen(false);
-          openAuth('login');
-        }}
-      />
+      {sacMounted ? (
+        <Suspense fallback={null}>
+          <SacDrawer
+            open={sacOpen}
+            onOpenChange={setSacOpen}
+            user={user}
+            plan={plan}
+            syncing={syncingBilling}
+            onSyncBilling={() => void handleSyncBilling()}
+            onOpenAuth={() => {
+              setSacOpen(false);
+              openAuth('login');
+            }}
+          />
+        </Suspense>
+      ) : null}
     </>
   );
 }

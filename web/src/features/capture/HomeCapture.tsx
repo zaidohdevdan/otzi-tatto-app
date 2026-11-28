@@ -9,7 +9,6 @@ import {
   Upload,
   User as UserIcon,
 } from 'lucide-react';
-import { motion } from 'motion/react';
 import clsx from 'clsx';
 import { OtziLogo } from '@/components/OtziLogo';
 import { StudioBackdrop } from '@/components/StudioBackdrop';
@@ -298,12 +297,7 @@ export function HomeCapture({
 
       {/* Center Sanctuary Hero + Dropzone */}
       <main className="relative z-10 mx-auto my-auto flex w-full max-w-2xl flex-col items-center py-2 text-center sm:py-6">
-        <motion.div
-          initial={{ opacity: 0, scale: 0.96, y: 6 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          transition={{ duration: 0.28, ease: [0.23, 1, 0.32, 1] }}
-          className="flex flex-col items-center"
-        >
+        <div className="otzi-hero-enter flex flex-col items-center">
           <OtziLogo size="xl" showAura />
 
           <h1 className="mt-3 font-display text-[40px] leading-none tracking-[0.16em] text-[#faf7f2] sm:mt-4 sm:text-6xl">
@@ -314,7 +308,7 @@ export function HomeCapture({
             Fidelidade máxima ao seu traço original. Do celular para o decalque
             em segundos.
           </p>
-        </motion.div>
+        </div>
 
         {error ? (
           <div
