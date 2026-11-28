@@ -1,39 +1,58 @@
 # Ötzi Tattoo
 
-Conversor profissional de estêncil para tatuadores, composto por um backend **Go 1.25 + PostgreSQL 16** (motor determinístico 1-bit + extração híbrida por IA) e um **PWA em React (`web/`)** com mesa de luz interativa, comparador Antes/Depois em tempo real, simulador de carbono roxo, download PNG e compartilhamento nativo.
+Conversor profissional de decalque (stencil) para tatuadores, composto por uma API **Go 1.25 + PostgreSQL 16** (motor determinístico 1-bit + extração e remoção de fundo por IA sob demanda) e um **PWA em React 19 + Vite 8 (`web/`)** com mesa de luz digital, comparador Antes/Depois em GPU, simulador de carbono roxo, borracha vetorial e exportação em PNG.
 
 ---
 
 ## Principais Recursos
 
 - **Estúdio Web PWA (`web/`)**:
-  - **Mesa de Luz Interativa**: arraste & solte, colagem instantânea (`Ctrl+V`) ou câmera/galeria.
-  - **Comparador Antes/Depois GPU** (`clip-path: inset`) para validar a fidelidade dos traços sobre a foto na pele.
-  - **Simulador de Superfície em 0 ms**: alterne entre **Papel Branco**, **Carbono Roxo Hectográfico** e **Darkroom** sem alterar o PNG exportado.
-  - **Borracha milimétrica** via Pointer Capture (`1,0 mm .. 12,0 mm`), atalhos de teclado (`C`, `E`, `M`, `I`, `Ctrl+Z`), toasts via `sonner` e drawers nativos via `vaul`.
-  - **SAC & Verificação de Pagamentos**: painel integrado pronto para reconciliação com Mercado Pago / Pix (`POST /api/v1/billing/sync`).
-- **Motor Determinístico de Estêncil 1-Bit (`internal/stencil`)**:
-  - Classificação automática do tipo de entrada (`paper`, `flash`, `photo`) e ajuste de nitidez em alta definição (**576 px** padrão).
-  - 6 modos de refino (`studio_line`, `bw_realism`, `color_realism`, `stipple`, `blackwork`, `dotwork`), supersampling **HD 3×** para assinantes Pro, remoção de fundo, rotação, recorte, espelhamento, espessura de traço e borracha manual.
-- **Extração de Tatuagem na Pele com IA (`internal/ai`)**:
-  - Remoção de pele/pelos/fundo e redesenho em lineart puro (`#000000` em `#FFFFFF`) via Google Gemini (edição generativa + fallback Gemini Vision) ou Alibaba Qwen Vision.
-  - Otimizações de custo: bypass determinístico (0 tokens) para desenhos em papel limpo, cache server-side por SHA-256 + `singleflight`, redução para JPEG Q80 ≤ 768 px nos fluxos Vision e telemetria de tokens.
-- **Autenticação, Planos SaaS e Assinaturas (`internal/auth`, `internal/plan`, `internal/billing`)**:
-  - Planos **Demo** (gratuito com marca d'água e 3 extrações de IA/dia), **Plus** (6 modos e IA ilimitada) e **Pro** (Estúdio HD 3×).
-  - Autenticação Web segura por **cookies `HttpOnly; SameSite=Lax`** (`__Host-otzi_session` em HTTPS) + proteção **CSRF Double-Submit** (`X-CSRF-Token`), além de Bearer JWT para clientes de API.
+  - **Captura sem fricção**: câmera traseira no celular, seleção de arquivo/galeria, drag & drop no desktop, colagem instantânea (`Ctrl+V` / `Cmd+V`) e 3 exemplos prontos do estúdio.
+  - **Comparador Antes/Depois GPU** (`clip-path: inset`) com rótulos reativos ao foco do arraste (`Decalque` / `Original`).
+  - **Simulador de Superfície em 0 ms**: alterne entre **Papel**, **Carbono Roxo** e **Dark** sem alterar o PNG exportado.
+  - **Borracha vetorial em SVG** via Pointer Capture, atalhos de teclado e toasts via `sonner` + drawers via `vaul` com carregamento sob demanda (`React.lazy`).
+  - **SAC & Verificação de Assinatura**: painel integrado (`SacDrawer`) com sincronização em `POST /api/v1/billing/sync` e suporte opcional via `VITE_SUPPORT_WHATSAPP_URL`.
+- **Motor Determinístico de Estêncil (`internal/stencil`)**:
+  - 6 estilos de refino disponíveis na prévia: Realismo P&B (`bw_realism`), Colorido (`color_realism`), Pontilhado (`stipple`), Lineart (`studio_line`), Blackwork (`blackwork`) e Dotwork (`dotwork`).
+  - Controles de limiar tonal, rotação, recorte, espelhamento, espessura de traço, remoção de fundo, escala física em `cm` e cobertura estimada de tinta.
+- **Extração & Remoção de Fundo com IA (`internal/ai`)**:
+  - `POST /api/v1/stencil/{jobId}/extract-ai` e `POST /api/v1/stencil/{jobId}/remove-bg` via Google Gemini (edição generativa + fallback Vision) ou Alibaba Qwen Vision, com modo **HD 3×** exclusivo para o plano Pro.
+  - Cache server-side e controle atômico de cota por usuário.
+- **Planos SaaS (`internal/plan`, `internal/billing`)**:
+  - **Demo (`Grátis`)**: prévia nos 6 estilos com marca d'água, export bloqueado, **2 créditos de IA (lifetime)**.
+  - **Plus (`R$ 29,90/mês`)**: sem marca d'água, download/compartilhamento PNG, 6 estilos ilimitados, **60 créditos de IA/mês (máx. 8/dia)**.
+  - **Pro (`R$ 59,90/mês`)**: tudo do Plus + **IA HD Pro (reconstrução 3×)**, **180 créditos de IA/mês (máx. 20/dia)**.
 
 ---
 
-## Segurança e Privacidade (Dados Sensíveis)
+## Endpoints da API (`internal/http/handler.go`)
 
-- **Extração por IA autenticada**: `POST /api/v1/stencil/{jobId}/extract-ai` exige usuário autenticado (`Bearer` JWT), bloqueando abuso de cota por spoofing de dispositivo anônimo (`X-Otzi-Client-Id`).
-- **Hashing & Sessões**:
-  - Senhas com **PBKDF2-HMAC-SHA256 (600.000 iterações)** e sal aleatório de 16 bytes (compatível com hashes legados de 210k iterações).
-  - **JWT HS256 de curta duração (24 horas)** com renovação automática em `GET /api/v1/auth/me` e revogação imediata no servidor via `token_version` (`POST /api/v1/auth/logout`).
-  - Persistência de sessão no aparelho via **`expo-secure-store`** (Keychain iOS / Keystore Android).
-- **Proteção contra Decompression Bomb**: validação prévia de dimensões e pixels via `image.DecodeConfig` (máx. **8192 px** por eixo e **36 MP**) antes de alocar buffers `image.Decode`.
-- **Isolamento multi-tenant**: IDs de sessão criptográficos de 128 bits, verificação de propriedade (`owner`) contra IDOR e cache de IA escopado por tenant.
-- **LGPD & Rede**: exclusão permanente de conta em cascata (`DELETE /api/v1/auth/me`), validação rigorosa de configuração em `OTZI_ENV=production`, `HSTS`, cabeçalhos de segurança e parser de proxy confiável (`OTZI_TRUSTED_PROXIES`).
+| Método | Rota | Finalidade |
+| --- | --- | --- |
+| `GET` | `/health` | Healthcheck da API e banco |
+| `POST` | `/api/v1/auth/register` | Cadastro de conta + emissão de sessão |
+| `POST` | `/api/v1/auth/login` | Login + cookies `HttpOnly` / token |
+| `POST` | `/api/v1/auth/logout` | Encerra sessão e revoga token (`token_version`) |
+| `GET` | `/api/v1/auth/me` | Valida e renova sessão autenticada atual |
+| `DELETE` | `/api/v1/auth/me` | Exclusão permanente da conta e dados (LGPD) |
+| `GET` | `/api/v1/plan` | Retorna plano e cotas atuais (visitante ou autenticado) |
+| `POST` | `/api/v1/plan/subscribe` | Ativação/alteração de assinatura no modo `mock` |
+| `POST` | `/api/v1/billing/sync` | Sincronização de assinatura com o provedor |
+| `POST` | `/api/v1/webhooks/revenuecat` | Webhook idempotente de eventos de assinatura |
+| `POST` | `/api/v1/stencil` | Upload (máx. 10 MB) e geração inicial do decalque |
+| `POST` | `/api/v1/stencil/{jobId}/reprocess` | Reprocessamento com novos parâmetros sem reupload |
+| `POST` | `/api/v1/stencil/{jobId}/extract-ai` | Extração de tatuagem na pele com IA |
+| `POST` | `/api/v1/stencil/{jobId}/remove-bg` | Remoção de fundo com IA |
+
+---
+
+## Segurança e Privacidade
+
+- **Sessões Web & CSRF**: autenticação baseada em cookies `HttpOnly; SameSite=Lax` (`__Host-otzi_session` sob HTTPS) com proteção CSRF Double-Submit (`otzi_csrf` + header `X-CSRF-Token`), sem gravação de tokens ou credenciais em `localStorage`/`sessionStorage`. Suporta também Bearer JWT para clientes de API.
+- **Hashing & Revogação**: senhas com PBKDF2-HMAC-SHA256 e tokens JWT HS256 de curta duração (24h) com invalidação imediata por `token_version` no logout.
+- **Cotas de IA autenticadas**: `extract-ai` e `remove-bg` exigem conta autenticada e aplicam reserva/estorno atômico de cota no PostgreSQL (`internal/db/migrations/004_ai_quota_periods.sql`).
+- **Limites de imagem & CSP**: validação prévia de dimensões antes da decodificação completa (até **8192 px** por eixo e **36 MP**, máx. 10 MB) e CSP estrita no `web/index.html`.
+- **Trava de Produção (`cmd/api/main.go`)**: quando `OTZI_ENV=production`, a API exige `OTZI_JWT_SECRET` (>= 32 bytes), `ALLOWED_ORIGINS`, `DATABASE_URL` com TLS (rejeita `sslmode=disable`), `OTZI_BILLING_MODE=revenuecat` e `OTZI_REVENUECAT_WEBHOOK_AUTH`.
 
 ---
 
@@ -41,43 +60,57 @@ Conversor profissional de estêncil para tatuadores, composto por um backend **G
 
 ```text
 otzi-tatto-app/
-├── cmd/api/                 # Ponto de entrada do servidor HTTP e wiring de dependências
+├── cmd/api/                 # Entrypoint HTTP, wiring e validação de produção
 ├── internal/
-│   ├── ai/                  # Extratores Gemini / Qwen + otimização e telemetria de tokens
-│   ├── auth/                # Registro, login, PBKDF2-600k, JWT HS256 24h e revogação
-│   ├── billing/             # Integração RevenueCat (webhook idempotente + REST sync)
-│   ├── db/                  # Pool PostgreSQL (pgx/v5) e migrações SQL embutidas
-│   ├── http/                # Handlers REST, rate limiter, middlewares de segurança
-│   ├── plan/                # Entitlements Demo/Plus/Pro e controle de cota diária
-│   ├── stencil/             # Pipeline 1-bit, filtros morfológicos, CLAHE, dithering
-│   └── store/               # JobStore em memória (TTL/LRU) e cache de IA SHA-256
-├── web/                     # React 19 + Vite + Tailwind v4 PWA (Mesa de Luz Digital)
-│   └── src/features/        # capture, studio (Compare/Canvas), auth, paywall, sac
-├── mobile/                  # App Expo legado (mantido para referência)
-│   ├── features/            # Telas: splash, capture, preview, paywall, auth
-│   └── lib/                 # Cliente API, SecureStore, RevenueCat SDK, métricas/export
-├── Dockerfile               # Build multi-stage Go estático (Alpine 3.21, usuário não-root)
-├── docker-compose.yml       # Stack local Postgres 16 + API
-└── .github/workflows/ci.yml # Pipeline CI (Go + Postgres, Docker build, Mobile check)
+│   ├── ai/                  # Extração e remoção de fundo (Gemini / Qwen)
+│   ├── auth/                # Cadastro, login, PBKDF2, JWT 24h e token_version
+│   ├── billing/             # Integração RevenueCat (webhook + REST sync)
+│   ├── db/                  # Pool pgx/v5 e migrations SQL (001 a 004)
+│   ├── http/                # Rotas REST, rate limiting, CORS, CSRF e cookies
+│   ├── plan/                # Catálogo Demo/Plus/Pro e cotas diárias/mensais
+│   ├── stencil/             # Pipeline 1-bit, modos de refino e métricas
+│   └── store/               # JobStore em memória (TTL=30m, cap=200) e cache IA
+├── web/                     # React 19 + Vite 8 + Tailwind v4 PWA
+│   ├── index.html           # Meta tags PWA + CSP
+│   ├── vite.config.ts       # Config VitePWA (Workbox) + proxy /api para :8080
+│   └── src/                 # App, features/{capture,studio,auth,paywall,sac}, lib/
+├── mobile/                  # App React Native + Expo legado (mantido com CI)
+├── Dockerfile               # Build multi-stage Go estático (Alpine 3.21, non-root)
+├── docker-compose.yml       # Stack local PostgreSQL 16 (porta 5433) + API (:8080)
+└── .github/workflows/ci.yml # CI: Backend (Go + Postgres + Docker), Web PWA e Mobile
 ```
 
 ---
 
-## Início Rápido (Backend com Docker Compose)
+## Desenvolvimento Local
 
-1. Copie as variáveis de ambiente:
-   ```bash
-   cp .env.example .env
-   ```
-2. Preencha no `.env` ao menos `OTZI_GEMINI_API_KEY` (opcional para IA) e `OTZI_JWT_SECRET` (obrigatório quando `OTZI_ENV=production`).
-3. Suba o banco e a API:
-   ```bash
-   docker compose up -d --build
-   ```
-4. Verifique a saúde do serviço:
-   ```bash
-   curl http://127.0.0.1:8080/health
-   ```
+### 1. Backend + PostgreSQL (Docker Compose)
+
+```bash
+cp .env.example .env
+docker compose up -d --build
+curl http://127.0.0.1:8080/health
+```
+
+> Em desenvolvimento, você pode rodar apenas o Postgres (`docker compose up -d postgres`) e subir a API via `go run ./cmd/api`, ou usar a stack completa em container na porta `8080`.
+
+### 2. Frontend Web PWA (`web/`)
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+O servidor Vite sobe em `http://127.0.0.1:5173` com proxy automático de `/api` e `/health` para `http://127.0.0.1:8080`.
+
+### 3. App Mobile Expo Legado (`mobile/`)
+
+```bash
+cd mobile
+npm install
+npx expo start
+```
 
 ---
 
@@ -87,51 +120,45 @@ otzi-tatto-app/
 | --- | --- | --- |
 | `OTZI_ENV` | Modo do servidor (`development` ou `production`) | `development` |
 | `PORT` | Porta HTTP da API | `8080` |
-| `DATABASE_URL` | String de conexão PostgreSQL (opcional; usa JSON local se omitida) | `postgres://otzi:...@127.0.0.1:5433/otzi?sslmode=disable` |
-| `OTZI_JWT_SECRET` | Segredo HMAC-SHA256 dos tokens (min. 32 bytes em produção) | — |
-| `ALLOWED_ORIGINS` | Lista CORS separada por vírgula | — |
-| `OTZI_TRUSTED_PROXIES` | CIDRs/IPs de reverse proxies confiáveis para `X-Forwarded-For` | — |
-| `OTZI_AI_PROVIDER` | Provedor (`auto`, `gemini`, `gemini_vision`, `qwen_vision`) | `auto` |
+| `DATABASE_URL` | String PostgreSQL (`sslmode=require` em produção) | `postgres://otzi:...@127.0.0.1:5433/otzi?sslmode=disable` |
+| `OTZI_JWT_SECRET` | Segredo HS256 dos tokens (mín. 32 bytes em produção) | — |
+| `ALLOWED_ORIGINS` | Origens permitidas no CORS separadas por vírgula | — |
+| `OTZI_TRUSTED_PROXIES` | IPs/CIDRs de proxies reversos confiáveis | — |
+| `OTZI_AI_PROVIDER` | Provedor IA (`auto`, `gemini`, `gemini_vision`, `qwen_vision`) | `auto` |
 | `OTZI_GEMINI_API_KEY` | Chave da API Google Gemini | — |
+| `OTZI_GEMINI_IMAGE_MODEL` | Modelo padrão de imagem Gemini | `gemini-2.5-flash-image` |
+| `OTZI_GEMINI_VISION_MODEL` | Modelo Vision de fallback Gemini | `gemini-3.5-flash-lite` |
+| `OTZI_GEMINI_PRO_IMAGE_MODEL` | Modelo de imagem IA HD Pro | `gemini-3-pro-image-preview` |
+| `OTZI_DASHSCOPE_API_KEY` | Chave Alibaba DashScope / Qwen (opcional) | — |
 | `OTZI_BILLING_MODE` | `mock` (dev) ou `revenuecat` (produção) | `mock` |
 | `OTZI_REVENUECAT_WEBHOOK_AUTH` | Token Bearer esperado no webhook RevenueCat | — |
-| `OTZI_REVENUECAT_API_KEY` | Chave secreta v1 do RevenueCat para `/api/v1/billing/sync` | — |
-
-No aplicativo mobile (`mobile/.env`):
-
-- `EXPO_PUBLIC_API_URL`: URL base da API acessível pelo emulador/dispositivo.
-- `EXPO_PUBLIC_REVENUECAT_IOS_KEY` / `EXPO_PUBLIC_REVENUECAT_ANDROID_KEY`: chaves públicas do SDK RevenueCat.
+| `OTZI_REVENUECAT_API_KEY` | Chave API v1 do RevenueCat para `/api/v1/billing/sync` | — |
+| `VITE_API_URL` | URL base da API no build do `web/` (vazio = mesmo domínio) | `""` |
+| `VITE_SUPPORT_WHATSAPP_URL` | Link HTTPS de atendimento exibido no `SacDrawer` | — |
 
 ---
 
-## Desenvolvimento Mobile (Expo)
+## Testes e Qualidade (CI)
+
+### Web PWA (`web/`)
 
 ```bash
-cd mobile
-npm install
-npx expo start
+cd web && npm run check
 ```
 
-> **Nota sobre módulos nativos:** o app declara `expo-secure-store` e `react-native-purchases` em `mobile/package.json`. Para testar compras in-app reais na App Store / Google Play e Keychain nativo fora do fallback de desenvolvimento, gere um **Development Build** com `npx expo prebuild` ou **EAS Build**.
+Executa em sequência: `eslint .`, `prettier --check`, `tsc --noEmit`, `vitest run` e `vite build` (gerando `dist/` e Service Worker PWA).
 
----
-
-## Testes e Qualidade
-
-### Backend (Go)
-
-Com o PostgreSQL de desenvolvimento rodando na porta `5433` (`docker compose up -d postgres`):
+### Backend (`Go`)
 
 ```bash
-OTZI_TEST_DATABASE_URL="postgres://otzi:otzi_dev_change_me@127.0.0.1:5433/otzi?sslmode=disable" \
-  go vet ./... && \
-OTZI_TEST_DATABASE_URL="postgres://otzi:otzi_dev_change_me@127.0.0.1:5433/otzi?sslmode=disable" \
-  go test -race -count=1 ./internal/... ./cmd/...
+go vet ./...
+go test -count=1 ./internal/... ./cmd/...
 ```
 
-### Mobile (ESLint + Prettier + TypeScript + Jest)
+*(Com PostgreSQL rodando em `127.0.0.1:5433`, exporte `OTZI_TEST_DATABASE_URL="postgres://otzi:otzi_dev_change_me@127.0.0.1:5433/otzi?sslmode=disable"` para incluir os testes de integração em `internal/db`.)*
+
+### Mobile Legado (`mobile/`)
 
 ```bash
-cd mobile
-npm run check
+cd mobile && npm run check
 ```
