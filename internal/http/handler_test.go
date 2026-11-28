@@ -1683,3 +1683,199 @@ func TestMercadoPagoCheckoutAndWebhookFlow(t *testing.T) {
 		t.Fatalf("expected synced Pro via mercadopago, got %+v", synced)
 	}
 }
+
+type fakeMailSender struct {
+	sentTo   string
+	sentName string
+	sentURL  string
+	calls    int
+}
+
+func (f *fakeMailSender) SendPasswordReset(_ context.Context, toEmail, userName, resetURL string) error {
+	f.calls++
+	f.sentTo = toEmail
+	f.sentName = userName
+	f.sentURL = resetURL
+	return nil
+}
+
+func (f *fakeMailSender) IsConfigured() bool   { return true }
+func (f *fakeMailSender) ProviderName() string { return "fake-smtp" }
+
+type failingExtractor struct{}
+
+func (f failingExtractor) ProviderName() string { return "failing-mock" }
+func (f failingExtractor) ExtractTattoo(_ context.Context, _ image.Image) (image.Image, string, error) {
+	return nil, "", ai.ErrInvalidAIImage
+}
+
+func TestPasswordResetHTTPEndpoints(t *testing.T) {
+	authSvc, err := auth.NewService("", []byte("reset-http-test-secret-32-bytes-ok"))
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	mailer := &fakeMailSender{}
+	srv := NewServerWithDeps(ServerConfig{
+		Jobs:        store.NewJobStore(5*time.Minute, 10),
+		Auth:        authSvc,
+		Plans:       plan.NewStore(),
+		Mailer:      mailer,
+		PublicURL:   "https://app.otzi.test",
+		StorageMode: "memory",
+	})
+
+	// 1. Register user and keep original session cookie.
+	regReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", strings.NewReader(`{"name":"Maya Ink","email":"maya@otzi.test","password":"senhaAntiga123"}`))
+	regReq.Header.Set("Content-Type", "application/json")
+	regRec := httptest.NewRecorder()
+	srv.ServeHTTP(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("register failed: %d %s", regRec.Code, regRec.Body.String())
+	}
+	var oldSessionCookie *http.Cookie
+	for _, c := range regRec.Result().Cookies() {
+		if c.Name == sessionCookiePlain {
+			oldSessionCookie = c
+		}
+	}
+	if oldSessionCookie == nil {
+		t.Fatal("expected session cookie on register")
+	}
+
+	// 2. Forgot password with unknown email must still return 200 OK (anti-enumeration) without sending mail.
+	unkReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password", strings.NewReader(`{"email":"unknown@otzi.test"}`))
+	unkReq.Header.Set("Content-Type", "application/json")
+	unkRec := httptest.NewRecorder()
+	srv.ServeHTTP(unkRec, unkReq)
+	if unkRec.Code != http.StatusOK || mailer.calls != 0 {
+		t.Fatalf("expected 200 and 0 mails for unknown email, got code=%d calls=%d", unkRec.Code, mailer.calls)
+	}
+
+	// 3. Forgot password with valid account dispatches reset URL with fragment token.
+	fReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password", strings.NewReader(`{"email":"maya@otzi.test"}`))
+	fReq.Header.Set("Content-Type", "application/json")
+	fRec := httptest.NewRecorder()
+	srv.ServeHTTP(fRec, fReq)
+	if fRec.Code != http.StatusOK || mailer.calls != 1 {
+		t.Fatalf("expected 200 and 1 mail, got code=%d calls=%d", fRec.Code, mailer.calls)
+	}
+	if !strings.HasPrefix(mailer.sentURL, "https://app.otzi.test/#reset_token=") {
+		t.Fatalf("expected fragment reset URL, got %q", mailer.sentURL)
+	}
+	rawToken := strings.TrimPrefix(mailer.sentURL, "https://app.otzi.test/#reset_token=")
+
+	// 4. Reset password via /api/v1/auth/reset-password.
+	rReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/reset-password", strings.NewReader(fmt.Sprintf(`{"token":%q,"new_password":"novaSenhaForte123"}`, rawToken)))
+	rReq.Header.Set("Content-Type", "application/json")
+	rRec := httptest.NewRecorder()
+	srv.ServeHTTP(rRec, rReq)
+	if rRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on reset-password, got %d: %s", rRec.Code, rRec.Body.String())
+	}
+
+	// 5. Previous session cookie must now be rejected on /api/v1/auth/me.
+	meReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	meReq.AddCookie(oldSessionCookie)
+	meRec := httptest.NewRecorder()
+	srv.ServeHTTP(meRec, meReq)
+	if meRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for pre-reset cookie, got %d", meRec.Code)
+	}
+
+	// 6. Login with new password succeeds.
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"maya@otzi.test","password":"novaSenhaForte123"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	srv.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on login with new password, got %d: %s", loginRec.Code, loginRec.Body.String())
+	}
+}
+
+func TestGlobalAIDailyCircuitBreaker(t *testing.T) {
+	// Upstream AI error releases the global counter so legitimate users are not locked out by failed calls.
+	authSvc, _ := auth.NewService("", []byte("ai-cap-test-secret-32-bytes-long-ok"))
+	srvFail := NewServerWithDeps(ServerConfig{
+		Jobs:             store.NewJobStore(5*time.Minute, 10),
+		Extractor:        failingExtractor{},
+		Auth:             authSvc,
+		Plans:            plan.NewStore(),
+		AIGlobalDailyCap: 1,
+		StorageMode:      "memory",
+	})
+	tokFail := mustRegisterAndSubscribe(t, srvFail, "capfail@otzi.test", "pro")
+	upBody, ct := createMultipartBody(t, "image", "arm.png", createPhotoSamplePNG(t, 280, 280), nil)
+	upReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", upBody)
+	upReq.Header.Set("Content-Type", ct)
+	upReq.Header.Set("Authorization", "Bearer "+tokFail)
+	upRec := httptest.NewRecorder()
+	srvFail.ServeHTTP(upRec, upReq)
+	jobFail := upRec.Header().Get("X-Stencil-Job-Id")
+
+	exFailReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobFail+"/extract-ai", nil)
+	exFailReq.Header.Set("Authorization", "Bearer "+tokFail)
+	exFailRec := httptest.NewRecorder()
+	srvFail.ServeHTTP(exFailRec, exFailReq)
+	if exFailRec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 from failing extractor, got %d", exFailRec.Code)
+	}
+
+	// Verify /health still shows 0/1 after failed call rollback.
+	hRec := httptest.NewRecorder()
+	srvFail.ServeHTTP(hRec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	var hJSON map[string]any
+	_ = json.Unmarshal(hRec.Body.Bytes(), &hJSON)
+	if hJSON["ai_global_daily_used"] != float64(0) || hJSON["ai_global_daily_cap"] != float64(1) {
+		t.Fatalf("expected ai_global_daily_used=0 cap=1 after failure release, got %+v", hJSON)
+	}
+
+	// Now use a working extractor with cap=1: first succeeds, second returns 503.
+	extracted := image.NewNRGBA(image.Rect(0, 0, 200, 200))
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 200; x++ {
+			c := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+			if x == 100 || y == 100 {
+				c = color.NRGBA{R: 15, G: 15, B: 15, A: 255}
+			}
+			extracted.SetNRGBA(x, y, c)
+		}
+	}
+	srvCap := NewServerWithDeps(ServerConfig{
+		Jobs:             store.NewJobStore(5*time.Minute, 10),
+		Extractor:        &mockTattooExtractor{img: extracted},
+		Auth:             authSvc,
+		Plans:            plan.NewStore(),
+		AIGlobalDailyCap: 1,
+		StorageMode:      "memory",
+	})
+	tok1 := mustRegisterAndSubscribe(t, srvCap, "cap1@otzi.test", "pro")
+	tok2 := mustRegisterAndSubscribe(t, srvCap, "cap2@otzi.test", "pro")
+
+	upload := func(tok string) string {
+		b, ctype := createMultipartBody(t, "image", "arm.png", createPhotoSamplePNG(t, 280, 280), nil)
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", b)
+		r.Header.Set("Content-Type", ctype)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		srvCap.ServeHTTP(rec, r)
+		return rec.Header().Get("X-Stencil-Job-Id")
+	}
+
+	j1 := upload(tok1)
+	r1 := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+j1+"/extract-ai", nil)
+	r1.Header.Set("Authorization", "Bearer "+tok1)
+	rec1 := httptest.NewRecorder()
+	srvCap.ServeHTTP(rec1, r1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected first AI extract 200, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+
+	j2 := upload(tok2)
+	r2 := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+j2+"/extract-ai", nil)
+	r2.Header.Set("Authorization", "Bearer "+tok2)
+	rec2 := httptest.NewRecorder()
+	srvCap.ServeHTTP(rec2, r2)
+	if rec2.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected second AI extract 503 due to global daily cap, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+}

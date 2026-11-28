@@ -29,9 +29,11 @@ Conversor profissional de decalque (stencil) para tatuadores, composto por uma A
 
 | Método | Rota | Finalidade |
 | --- | --- | --- |
-| `GET` | `/health` | Healthcheck da API e banco |
+| `GET` | `/health` | Healthcheck da API, banco, status SMTP e uso global de IA |
 | `POST` | `/api/v1/auth/register` | Cadastro de conta + emissão de sessão |
 | `POST` | `/api/v1/auth/login` | Login + cookies `HttpOnly` / token |
+| `POST` | `/api/v1/auth/forgot-password` | Solicita link de redefinição de senha via SMTP (anti-enumeração) |
+| `POST` | `/api/v1/auth/reset-password` | Redefine senha via token único (30 min) e revoga sessões anteriores |
 | `POST` | `/api/v1/auth/logout` | Encerra sessão e revoga token (`token_version`) |
 | `GET` | `/api/v1/auth/me` | Valida e renova sessão autenticada atual |
 | `DELETE` | `/api/v1/auth/me` | Exclusão permanente da conta e dados (LGPD) |
@@ -54,7 +56,8 @@ Conversor profissional de decalque (stencil) para tatuadores, composto por uma A
 - **Hashing & Revogação**: senhas com PBKDF2-HMAC-SHA256 e tokens JWT HS256 de curta duração (24h) com invalidação imediata por `token_version` no logout.
 - **Cotas de IA autenticadas**: `extract-ai` e `remove-bg` exigem conta autenticada e aplicam reserva/estorno atômico de cota no PostgreSQL (`internal/db/migrations/004_ai_quota_periods.sql`).
 - **Limites de imagem & CSP**: validação prévia de dimensões antes da decodificação completa (até **8192 px** por eixo e **36 MP**, máx. 10 MB) e CSP estrita no `web/index.html`.
-- **Trava de Produção (`cmd/api/main.go`)**: quando `OTZI_ENV=production`, a API exige `OTZI_JWT_SECRET` (>= 32 bytes), `ALLOWED_ORIGINS`, `DATABASE_URL` com TLS (rejeita `sslmode=disable`), `OTZI_BILLING_MODE=revenuecat` e `OTZI_REVENUECAT_WEBHOOK_AUTH`.
+- **Trava de Produção (`cmd/api/main.go`)**: quando `OTZI_ENV=production`, a API exige `OTZI_JWT_SECRET` (>= 32 bytes), `ALLOWED_ORIGINS`, `DATABASE_URL` com TLS (rejeita `sslmode=disable`) e billing ativo (`OTZI_BILLING_MODE=mercadopago` + `OTZI_MP_ACCESS_TOKEN` + `OTZI_MP_WEBHOOK_SECRET`, ou RevenueCat).
+- **Conformidade LGPD & Recuperação de Senha**: Política de Privacidade e Termos de Uso integrados (`/privacidade`, `/termos` e rodapé/Auth/Paywall/SAC), exclusão de conta em 1 gesto (`DELETE /api/v1/auth/me`) e fluxo de redefinição via SMTP (`internal/mail`) com token de uso único (30 min) e hash SHA-256 no banco (`005_password_resets.sql`).
 
 ---
 
@@ -66,16 +69,18 @@ otzi-tatto-app/
 ├── internal/
 │   ├── ai/                  # Extração e remoção de fundo (Gemini / Qwen)
 │   ├── auth/                # Cadastro, login, PBKDF2, JWT 24h e token_version
-│   ├── billing/             # Integração RevenueCat (webhook + REST sync)
-│   ├── db/                  # Pool pgx/v5 e migrations SQL (001 a 004)
-│   ├── http/                # Rotas REST, rate limiting, CORS, CSRF e cookies
+│   ├── billing/             # Mercado Pago Checkout Pro + RevenueCat
+│   ├── db/                  # Pool pgx/v5 e migrations SQL (001 a 005)
+│   ├── http/                # Rotas REST, rate limiting, CORS, CSRF, guard IA e cookies
+│   ├── mail/                # Envio transacional SMTP (TLS/STARTTLS + MIME)
 │   ├── plan/                # Catálogo Demo/Plus/Pro e cotas diárias/mensais
 │   ├── stencil/             # Pipeline 1-bit, modos de refino e métricas
 │   └── store/               # JobStore em memória (TTL=30m, cap=200) e cache IA
+├── deploy/                  # Caddy, Postgres TLS e scripts de backup/healthcheck
 ├── web/                     # React 19 + Vite 8 + Tailwind v4 PWA
 │   ├── index.html           # Meta tags PWA + CSP
 │   ├── vite.config.ts       # Config VitePWA (Workbox) + proxy /api para :8080
-│   └── src/                 # App, features/{capture,studio,auth,paywall,sac}, lib/
+│   └── src/                 # App, features/{capture,studio,auth,paywall,sac,legal}, lib/
 ├── mobile/                  # App React Native + Expo legado (mantido com CI)
 ├── Dockerfile               # Build multi-stage Go estático (Alpine 3.21, non-root)
 ├── docker-compose.yml       # Stack local PostgreSQL 16 (porta 5433) + API (:8080)
@@ -135,6 +140,12 @@ A stack de produção definida em [docker-compose.prod.yml](file:///home/zaidoh/
    docker compose -f docker-compose.prod.yml ps
    curl -fsS https://SEU_DOMINIO/health
    ```
+5. Agende backups diários do PostgreSQL e monitoramento `/health` na VPS (`crontab -e`):
+   ```cron
+   15 3 * * * cd /opt/otzi-tatto-app && ./deploy/backup/backup-postgres.sh >> /var/log/otzi-backup.log 2>&1
+   */5 * * * * cd /opt/otzi-tatto-app && ./deploy/backup/healthcheck-alert.sh https://SEU_DOMINIO/health >> /var/log/otzi-health.log 2>&1
+   ```
+   *(Para restaurar manualmente: `./deploy/backup/restore-postgres.sh backups/postgres/arquivo.dump --yes`.)*
 
 ---
 
@@ -163,6 +174,13 @@ A stack de produção definida em [docker-compose.prod.yml](file:///home/zaidoh/
 | `OTZI_REVENUECAT_API_KEY` | Chave API v1 do RevenueCat para sync (opcional) | — |
 | `VITE_API_URL` | URL base da API no build do `web/` (vazio = mesmo domínio) | `""` |
 | `VITE_SUPPORT_WHATSAPP_URL` | Link HTTPS de atendimento exibido no `SacDrawer` | — |
+| `VITE_SUPPORT_EMAIL` | E-mail de suporte / DPO exibido na tela LGPD (`LegalDrawer`) | — |
+| `OTZI_AI_GLOBAL_DAILY_CAP` | Teto global diário (UTC) de chamadas à IA (`0` = ilimitado) | `500` (prod) |
+| `OTZI_SMTP_HOST` | Host do servidor SMTP para envio de recuperação de senha | — |
+| `OTZI_SMTP_PORT` | Porta SMTP (`587` STARTTLS ou `465` TLS implícito) | `587` |
+| `OTZI_SMTP_USER` | Usuário/login SMTP | — |
+| `OTZI_SMTP_PASS` | Senha ou token SMTP | — |
+| `OTZI_MAIL_FROM` | Remetente oficial dos e-mails transacionais | — |
 
 ---
 

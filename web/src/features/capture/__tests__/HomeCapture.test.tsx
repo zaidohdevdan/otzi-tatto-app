@@ -18,6 +18,7 @@ describe('HomeCapture showcase gallery', () => {
         onOpenAuth={vi.fn()}
         onOpenPaywall={vi.fn()}
         onOpenSac={vi.fn()}
+        onOpenLegal={vi.fn()}
         onSelectFile={vi.fn()}
         onSelectSample={onSelectSample}
       />

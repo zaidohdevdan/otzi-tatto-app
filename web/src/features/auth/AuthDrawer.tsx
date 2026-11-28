@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
+  CheckCircle2,
   Lock,
   LogOut,
   Mail,
@@ -9,16 +11,19 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 import { StudioDialog } from '@/components/StudioDialog';
+import type { LegalDoc } from '@/features/legal/LegalDrawer';
 import { maskEmail } from '@/lib/stencilMetrics';
 import { AuthUser, PlanStatus } from '@/lib/types';
 
-export type AuthMode = 'login' | 'register';
+export type AuthMode = 'login' | 'register' | 'forgot' | 'reset';
 
 export interface AuthDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialMode?: AuthMode;
   reason?: string | null;
+  notice?: string | null;
+  resetToken?: string | null;
   loading?: boolean;
   error?: string | null;
   user: AuthUser | null;
@@ -29,6 +34,9 @@ export interface AuthDrawerProps {
     email: string;
     password: string;
   }) => void;
+  onRequestReset?: (email: string) => void;
+  onConfirmReset?: (input: { token: string; newPassword: string }) => void;
+  onOpenLegal?: (doc: LegalDoc) => void;
   onLogout: () => void;
   onSyncBilling: () => void;
   onDeleteAccount: () => void;
@@ -39,12 +47,17 @@ export function AuthDrawer({
   onOpenChange,
   initialMode = 'login',
   reason = null,
+  notice = null,
+  resetToken = null,
   loading = false,
   error = null,
   user,
   plan,
   onLogin,
   onRegister,
+  onRequestReset,
+  onConfirmReset,
+  onOpenLegal,
   onLogout,
   onSyncBilling,
   onDeleteAccount,
@@ -53,19 +66,57 @@ export function AuthDrawer({
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [holdingDelete, setHoldingDelete] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setMode(initialMode);
+      setLocalError(null);
+      if (initialMode === 'reset') {
+        setPassword('');
+        setConfirmPassword('');
+      }
+    }
+  }, [open, initialMode]);
 
   const displayError = localError ?? error;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
+
+    if (mode === 'reset') {
+      if (!resetToken) {
+        setLocalError(
+          'Link de recuperação ausente ou expirado. Solicite um novo.'
+        );
+        return;
+      }
+      if (password.length < 8) {
+        setLocalError('A nova senha deve ter pelo menos 8 caracteres.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setLocalError('As duas senhas precisam ser idênticas.');
+        return;
+      }
+      onConfirmReset?.({ token: resetToken, newPassword: password });
+      return;
+    }
+
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !trimmedEmail.includes('@')) {
       setLocalError('Informe um e-mail válido.');
       return;
     }
+
+    if (mode === 'forgot') {
+      onRequestReset?.(trimmedEmail);
+      return;
+    }
+
     if (mode === 'register') {
       if (name.trim().length < 2) {
         setLocalError(
@@ -87,18 +138,22 @@ export function AuthDrawer({
     onLogin({ email: trimmedEmail, password });
   };
 
+  const title = user
+    ? 'MINHA CONTA'
+    : mode === 'login'
+      ? 'ENTRAR NO ATELIÊ'
+      : mode === 'register'
+        ? 'CRIAR CONTA'
+        : mode === 'forgot'
+          ? 'RECUPERAR SENHA'
+          : 'DEFINIR NOVA SENHA';
+
   return (
     <StudioDialog
       open={open}
       onOpenChange={onOpenChange}
       eyebrow="CONTA ÖTZI · SESSÃO PROTEGIDA"
-      title={
-        user
-          ? 'MINHA CONTA'
-          : mode === 'login'
-            ? 'ENTRAR NO ATELIÊ'
-            : 'CRIAR CONTA'
-      }
+      title={title}
     >
       {user ? (
         <div className="space-y-4">
@@ -206,29 +261,43 @@ export function AuthDrawer({
             </div>
           ) : null}
 
-          <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/[0.08] bg-black/40 p-1">
-            {(
-              [
-                { id: 'login', label: 'Entrar' },
-                { id: 'register', label: 'Criar conta' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setMode(tab.id);
-                  setLocalError(null);
-                }}
-                className={clsx(
-                  'otzi-pressable rounded-lg py-2 text-xs font-semibold uppercase tracking-wider transition-colors',
-                  mode === tab.id ? 'bg-[#ea580c] text-white' : 'text-stone-400'
-                )}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          {notice ? (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/35 px-3.5 py-2.5 text-xs leading-relaxed text-emerald-200"
+            >
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <span>{notice}</span>
+            </div>
+          ) : null}
+
+          {mode === 'login' || mode === 'register' ? (
+            <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/[0.08] bg-black/40 p-1">
+              {(
+                [
+                  { id: 'login', label: 'Entrar' },
+                  { id: 'register', label: 'Criar conta' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setMode(tab.id);
+                    setLocalError(null);
+                  }}
+                  className={clsx(
+                    'otzi-pressable rounded-lg py-2 text-xs font-semibold uppercase tracking-wider transition-colors',
+                    mode === tab.id
+                      ? 'bg-[#ea580c] text-white'
+                      : 'text-stone-400'
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
 
           {displayError ? (
             <div
@@ -237,6 +306,21 @@ export function AuthDrawer({
             >
               {displayError}
             </div>
+          ) : null}
+
+          {mode === 'forgot' ? (
+            <p className="text-xs leading-relaxed text-stone-400">
+              Informe o e-mail da sua conta. Enviaremos um link válido por{' '}
+              <strong className="text-stone-200">30 minutos</strong> para
+              cadastrar uma nova senha.
+            </p>
+          ) : null}
+
+          {mode === 'reset' ? (
+            <p className="text-xs leading-relaxed text-stone-400">
+              Escolha uma nova senha forte com pelo menos 8 caracteres. Todas as
+              sessões anteriores serão encerradas automaticamente.
+            </p>
           ) : null}
 
           {mode === 'register' ? (
@@ -258,45 +342,85 @@ export function AuthDrawer({
             </label>
           ) : null}
 
-          <label className="block space-y-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">
-              E-mail
-            </span>
-            <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.1] bg-[#141317] px-3 sm:px-3.5">
-              <Mail className="h-4 w-4 shrink-0 text-stone-500" />
-              <input
-                type="email"
-                inputMode="email"
-                autoCapitalize="none"
-                autoCorrect="off"
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="tatuador@estudio.com"
-                className="min-w-0 w-full bg-transparent py-2.5 text-base text-[#faf7f2] outline-none placeholder:text-stone-600"
-              />
-            </div>
-          </label>
+          {mode !== 'reset' ? (
+            <label className="block space-y-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">
+                E-mail
+              </span>
+              <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.1] bg-[#141317] px-3 sm:px-3.5">
+                <Mail className="h-4 w-4 shrink-0 text-stone-500" />
+                <input
+                  type="email"
+                  inputMode="email"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="tatuador@estudio.com"
+                  className="min-w-0 w-full bg-transparent py-2.5 text-base text-[#faf7f2] outline-none placeholder:text-stone-600"
+                />
+              </div>
+            </label>
+          ) : null}
 
-          <label className="block space-y-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">
-              Senha {mode === 'register' ? '(mín. 8 caracteres)' : ''}
-            </span>
-            <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.1] bg-[#141317] px-3 sm:px-3.5">
-              <Lock className="h-4 w-4 shrink-0 text-stone-500" />
-              <input
-                type="password"
-                autoCapitalize="none"
-                autoComplete={
-                  mode === 'login' ? 'current-password' : 'new-password'
-                }
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="min-w-0 w-full bg-transparent py-2.5 text-base text-[#faf7f2] outline-none placeholder:text-stone-600"
-              />
-            </div>
-          </label>
+          {mode !== 'forgot' ? (
+            <label className="block space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">
+                  {mode === 'reset'
+                    ? 'Nova senha (mín. 8 caracteres)'
+                    : `Senha ${mode === 'register' ? '(mín. 8 caracteres)' : ''}`}
+                </span>
+                {mode === 'login' && onRequestReset ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('forgot');
+                      setLocalError(null);
+                    }}
+                    className="text-[11px] font-semibold text-orange-400 underline decoration-orange-500/40 underline-offset-2 hover:text-orange-300"
+                  >
+                    Esqueci minha senha
+                  </button>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.1] bg-[#141317] px-3 sm:px-3.5">
+                <Lock className="h-4 w-4 shrink-0 text-stone-500" />
+                <input
+                  type="password"
+                  autoCapitalize="none"
+                  autoComplete={
+                    mode === 'login' ? 'current-password' : 'new-password'
+                  }
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="min-w-0 w-full bg-transparent py-2.5 text-base text-[#faf7f2] outline-none placeholder:text-stone-600"
+                />
+              </div>
+            </label>
+          ) : null}
+
+          {mode === 'reset' ? (
+            <label className="block space-y-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">
+                Confirmar nova senha
+              </span>
+              <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.1] bg-[#141317] px-3 sm:px-3.5">
+                <Lock className="h-4 w-4 shrink-0 text-stone-500" />
+                <input
+                  type="password"
+                  autoCapitalize="none"
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="min-w-0 w-full bg-transparent py-2.5 text-base text-[#faf7f2] outline-none placeholder:text-stone-600"
+                />
+              </div>
+            </label>
+          ) : null}
 
           <button
             type="submit"
@@ -307,12 +431,53 @@ export function AuthDrawer({
               ? 'Processando…'
               : mode === 'login'
                 ? 'Entrar na conta'
-                : 'Criar conta gratuita'}
+                : mode === 'register'
+                  ? 'Criar conta gratuita'
+                  : mode === 'forgot'
+                    ? 'Enviar link de recuperação'
+                    : 'Salvar nova senha'}
           </button>
 
-          <p className="text-center text-[11px] text-stone-500">
-            Sessão protegida via cookie HttpOnly e criptografia PBKDF2-600k.
-          </p>
+          {mode === 'forgot' || mode === 'reset' ? (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => {
+                setMode('login');
+                setLocalError(null);
+              }}
+              className="otzi-pressable otzi-hover-surface inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.03] px-4 text-xs font-semibold text-stone-300"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Voltar para o login</span>
+            </button>
+          ) : null}
+
+          {mode === 'register' && onOpenLegal ? (
+            <p className="text-center text-[11px] leading-relaxed text-stone-500">
+              Ao criar sua conta, você concorda com os{' '}
+              <button
+                type="button"
+                onClick={() => onOpenLegal('terms')}
+                className="font-medium text-stone-300 underline decoration-stone-600 underline-offset-2 hover:text-white"
+              >
+                Termos de Uso
+              </button>{' '}
+              e a{' '}
+              <button
+                type="button"
+                onClick={() => onOpenLegal('privacy')}
+                className="font-medium text-stone-300 underline decoration-stone-600 underline-offset-2 hover:text-white"
+              >
+                Política de Privacidade (LGPD)
+              </button>
+              .
+            </p>
+          ) : (
+            <p className="text-center text-[11px] text-stone-500">
+              Sessão protegida via cookie HttpOnly e criptografia PBKDF2-600k.
+            </p>
+          )}
         </form>
       )}
     </StudioDialog>

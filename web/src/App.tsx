@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { Toaster, toast } from 'sonner';
 import type { AuthMode } from '@/features/auth/AuthDrawer';
+import type { LegalDoc } from '@/features/legal/LegalDrawer';
 import { HomeCapture } from '@/features/capture/HomeCapture';
 import { prepareCapturedFile } from '@/lib/capture';
 import {
@@ -17,6 +18,7 @@ import {
 } from '@/lib/demoSamples';
 import {
   DEFAULT_DEMO_PLAN,
+  confirmPasswordReset,
   createBillingCheckout,
   deleteAccount,
   extractTattooWithAI,
@@ -28,6 +30,7 @@ import {
   registerAccount,
   removeBackgroundWithAI,
   reprocessStencil,
+  requestPasswordReset,
   StencilApiError,
   subscribePlan,
   syncBilling,
@@ -59,6 +62,11 @@ const PaywallDrawer = lazy(() =>
 const SacDrawer = lazy(() =>
   import('@/features/sac/SacDrawer').then((m) => ({
     default: m.SacDrawer,
+  }))
+);
+const LegalDrawer = lazy(() =>
+  import('@/features/legal/LegalDrawer').then((m) => ({
+    default: m.LegalDrawer,
   }))
 );
 
@@ -103,8 +111,10 @@ export function App() {
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>('login');
   const [authReason, setAuthReason] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
+  const [resetToken, setResetToken] = useState<string | null>(null);
 
   const [paywallMounted, setPaywallMounted] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
@@ -114,6 +124,10 @@ export function App() {
 
   const [sacMounted, setSacMounted] = useState(false);
   const [sacOpen, setSacOpen] = useState(false);
+
+  const [legalMounted, setLegalMounted] = useState(false);
+  const [legalOpen, setLegalOpen] = useState(false);
+  const [legalDoc, setLegalDoc] = useState<LegalDoc>('privacy');
   const [syncingBilling, setSyncingBilling] = useState(false);
   const [installEvent, setInstallEvent] =
     useState<BeforeInstallPromptEvent | null>(null);
@@ -127,7 +141,25 @@ export function App() {
     let mounted = true;
     const url = new URL(window.location.href);
     const paymentResult = url.searchParams.get('payment');
-    if (paymentResult) {
+    let bootResetToken: string | null = null;
+    if (url.hash.startsWith('#')) {
+      const hashParams = new URLSearchParams(url.hash.slice(1));
+      const hashTok = hashParams.get('reset_token');
+      if (hashTok) {
+        bootResetToken = hashTok;
+        hashParams.delete('reset_token');
+        const nextHash = hashParams.toString();
+        url.hash = nextHash ? `#${nextHash}` : '';
+      }
+    }
+    if (!bootResetToken) {
+      const queryTok = url.searchParams.get('reset_token');
+      if (queryTok) {
+        bootResetToken = queryTok;
+        url.searchParams.delete('reset_token');
+      }
+    }
+    if (paymentResult || bootResetToken) {
       url.searchParams.delete('payment');
       url.searchParams.delete('tier');
       url.searchParams.delete('collection_id');
@@ -147,6 +179,30 @@ export function App() {
         `${url.pathname}${url.search}${url.hash}`
       );
     }
+    if (bootResetToken) {
+      setResetToken(bootResetToken);
+      setAuthMounted(true);
+      setAuthMode('reset');
+      setAuthReason(null);
+      setAuthNotice(null);
+      setAuthError(null);
+      setAuthOpen(true);
+    }
+
+    const syncLegalFromPath = () => {
+      const path = window.location.pathname.toLowerCase();
+      if (path === '/privacidade') {
+        setLegalDoc('privacy');
+        setLegalMounted(true);
+        setLegalOpen(true);
+      } else if (path === '/termos') {
+        setLegalDoc('terms');
+        setLegalMounted(true);
+        setLegalOpen(true);
+      }
+    };
+    syncLegalFromPath();
+    window.addEventListener('popstate', syncLegalFromPath);
 
     void (async () => {
       let activeUser: AuthUser | null = null;
@@ -203,6 +259,7 @@ export function App() {
     })();
     return () => {
       mounted = false;
+      window.removeEventListener('popstate', syncLegalFromPath);
     };
   }, []);
 
@@ -412,6 +469,7 @@ export function App() {
     setAuthMounted(true);
     setAuthMode(mode);
     setAuthReason(reason ?? null);
+    setAuthNotice(null);
     setAuthError(null);
     setAuthOpen(true);
   }, []);
@@ -425,6 +483,22 @@ export function App() {
   const openSac = useCallback(() => {
     setSacMounted(true);
     setSacOpen(true);
+  }, []);
+
+  const openLegal = useCallback((doc: LegalDoc) => {
+    setLegalMounted(true);
+    setLegalDoc(doc);
+    setLegalOpen(true);
+  }, []);
+
+  const handleLegalOpenChange = useCallback((open: boolean) => {
+    setLegalOpen(open);
+    if (!open) {
+      const path = window.location.pathname.toLowerCase();
+      if (path === '/privacidade' || path === '/termos') {
+        window.history.replaceState({}, '', '/');
+      }
+    }
   }, []);
 
   const runAIOperation = useCallback(
@@ -722,6 +796,53 @@ export function App() {
     }
   }, [route, handleRetake]);
 
+  const handleRequestReset = useCallback(async (email: string) => {
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthNotice(null);
+    try {
+      const message = await requestPasswordReset(email);
+      setAuthNotice(message);
+      toast.success('Solicitação processada! Verifique sua caixa de entrada.');
+    } catch (err: unknown) {
+      setAuthError(
+        err instanceof StencilApiError
+          ? err.message
+          : 'Não foi possível solicitar a recuperação de senha.'
+      );
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  const handleConfirmReset = useCallback(
+    async (input: { token: string; newPassword: string }) => {
+      setAuthLoading(true);
+      setAuthError(null);
+      setAuthNotice(null);
+      try {
+        const message = await confirmPasswordReset(
+          input.token,
+          input.newPassword
+        );
+        setResetToken(null);
+        setAuthMode('login');
+        setAuthReason(null);
+        setAuthNotice(message);
+        toast.success('Senha atualizada! Entre com sua nova senha.');
+      } catch (err: unknown) {
+        setAuthError(
+          err instanceof StencilApiError
+            ? err.message
+            : 'Não foi possível redefinir a senha.'
+        );
+      } finally {
+        setAuthLoading(false);
+      }
+    },
+    []
+  );
+
   return (
     <>
       <Toaster
@@ -783,6 +904,7 @@ export function App() {
           onOpenAuth={() => openAuth('login')}
           onOpenPaywall={() => openPaywall()}
           onOpenSac={openSac}
+          onOpenLegal={openLegal}
           onSelectFile={(f) => void handleSelectFile(f)}
           onSelectSample={(sample) => void handleSelectSample(sample)}
         />
@@ -795,12 +917,17 @@ export function App() {
             onOpenChange={setAuthOpen}
             initialMode={authMode}
             reason={authReason}
+            notice={authNotice}
+            resetToken={resetToken}
             loading={authLoading}
             error={authError}
             user={user}
             plan={plan}
             onLogin={(input) => void completeAuth(loginAccount(input))}
             onRegister={(input) => void completeAuth(registerAccount(input))}
+            onRequestReset={(em) => void handleRequestReset(em)}
+            onConfirmReset={(input) => void handleConfirmReset(input)}
+            onOpenLegal={openLegal}
             onLogout={() => void handleLogout()}
             onSyncBilling={() => void handleSyncBilling()}
             onDeleteAccount={() => void handleDeleteAccount()}
@@ -824,6 +951,7 @@ export function App() {
               setPaywallOpen(false);
               openAuth('login');
             }}
+            onOpenLegal={openLegal}
             onTrySample={
               route === 'home'
                 ? () => {
@@ -849,6 +977,19 @@ export function App() {
               setSacOpen(false);
               openAuth('login');
             }}
+            onOpenLegal={openLegal}
+          />
+        </Suspense>
+      ) : null}
+
+      {legalMounted ? (
+        <Suspense fallback={null}>
+          <LegalDrawer
+            open={legalOpen}
+            onOpenChange={handleLegalOpenChange}
+            doc={legalDoc}
+            onChangeDoc={setLegalDoc}
+            onOpenAccount={() => openAuth('login')}
           />
         </Suspense>
       ) : null}

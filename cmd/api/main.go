@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"otzi-tattoo-api/internal/billing"
 	"otzi-tattoo-api/internal/db"
 	httpapi "otzi-tattoo-api/internal/http"
+	"otzi-tattoo-api/internal/mail"
 	"otzi-tattoo-api/internal/plan"
 	"otzi-tattoo-api/internal/store"
 )
@@ -100,20 +102,34 @@ func main() {
 	jobs := store.NewJobStore(jobTTL, jobCap)
 	extractor := ai.NewFromEnv()
 	billingSvc := billing.NewServiceFromEnv(planStore)
+	mailer := mail.NewSMTPFromEnv()
+	publicURL := strings.TrimSpace(os.Getenv("OTZI_PUBLIC_URL"))
+	aiGlobalDailyCap := 0
+	if rawCap := strings.TrimSpace(os.Getenv("OTZI_AI_GLOBAL_DAILY_CAP")); rawCap != "" {
+		if parsed, convErr := strconv.Atoi(rawCap); convErr == nil && parsed > 0 {
+			aiGlobalDailyCap = parsed
+		}
+	}
 	if err := validateProductionConfig(envName, jwtSecret, databaseURL, allowedOrigins, billingSvc); err != nil {
 		log.Fatalf("[SERVER] production security check failed: %v", err)
 	}
 	if strings.EqualFold(strings.TrimSpace(envName), "production") {
 		log.Printf("[SERVER] Validação de segurança de produção: OK")
+		if !mailer.IsConfigured() {
+			log.Printf("[SERVER] [WARN] SMTP não configurado em produção (OTZI_SMTP_HOST/OTZI_MAIL_FROM) — recuperação de senha não enviará e-mails")
+		}
 	}
 	handler := httpapi.NewServerWithDeps(httpapi.ServerConfig{
-		Jobs:        jobs,
-		Extractor:   extractor,
-		Auth:        authSvc,
-		Plans:       planStore,
-		Billing:     billingSvc,
-		StorageMode: storageMode,
-		HealthCheck: healthCheck,
+		Jobs:             jobs,
+		Extractor:        extractor,
+		Auth:             authSvc,
+		Plans:            planStore,
+		Billing:          billingSvc,
+		Mailer:           mailer,
+		PublicURL:        publicURL,
+		AIGlobalDailyCap: aiGlobalDailyCap,
+		StorageMode:      storageMode,
+		HealthCheck:      healthCheck,
 	})
 
 	modeLabel := "deterministic"
@@ -166,6 +182,8 @@ func main() {
 		log.Printf("[SERVER] Chaves IA      : gemini=%v qwen=%v", hasGeminiKey, hasQwenKey)
 		log.Printf("[SERVER] Storage        : %s (jwt_secret_set=%v)", storageInfo, len(jwtSecret) > 0)
 		log.Printf("[SERVER] Billing Mode   : %s (ready=%v webhook_secret_set=%v)", billingSvc.Mode(), billingSvc.IsProductionReady(), billingSvc.HasWebhookSecret())
+		log.Printf("[SERVER] E-mail (SMTP)  : %s (configured=%v)", mailer.ProviderName(), mailer.IsConfigured())
+		log.Printf("[SERVER] AI Global Cap  : %d req/dia (0=ilimitado)", aiGlobalDailyCap)
 		log.Printf("[SERVER] CORS           : %s", corsInfo)
 		log.Printf("[SERVER] Trusted Proxies: %s", proxiesInfo)
 		log.Printf("[SERVER] Job Store      : ttl=%s max_jobs=%d", jobTTL, jobCap)

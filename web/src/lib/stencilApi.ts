@@ -746,6 +746,49 @@ export async function logoutAccount(): Promise<void> {
   }).catch(() => undefined);
 }
 
+export async function requestPasswordReset(email: string): Promise<string> {
+  const response = await fetch(`${API_BASE}/api/v1/auth/forgot-password`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: buildHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ email }),
+  });
+  if (!response.ok) {
+    const msg = (await response.text().catch(() => '')).trim();
+    throw new StencilApiError(
+      msg || 'Não foi possível solicitar a recuperação de senha.',
+      response.status
+    );
+  }
+  const raw = (await response.json()) as Record<string, unknown>;
+  return typeof raw.message === 'string' && raw.message
+    ? raw.message
+    : 'Se existir uma conta com este e-mail, enviaremos um link de recuperação válido por 30 minutos.';
+}
+
+export async function confirmPasswordReset(
+  token: string,
+  newPassword: string
+): Promise<string> {
+  const response = await fetch(`${API_BASE}/api/v1/auth/reset-password`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: buildHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ token, new_password: newPassword }),
+  });
+  if (!response.ok) {
+    const msg = (await response.text().catch(() => '')).trim();
+    throw new StencilApiError(
+      msg || 'Link de recuperação inválido ou expirado.',
+      response.status
+    );
+  }
+  const raw = (await response.json()) as Record<string, unknown>;
+  return typeof raw.message === 'string' && raw.message
+    ? raw.message
+    : 'Senha redefinida com sucesso. Faça login com sua nova senha.';
+}
+
 export async function deleteAccount(): Promise<void> {
   const response = await fetch(`${API_BASE}/api/v1/auth/me`, {
     method: 'DELETE',

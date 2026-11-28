@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 import { StudioDialog } from '@/components/StudioDialog';
+import type { LegalDoc } from '@/features/legal/LegalDrawer';
 import { AuthUser, PlanStatus } from '@/lib/types';
 
 export interface SacDrawerProps {
@@ -17,6 +18,7 @@ export interface SacDrawerProps {
   syncing: boolean;
   onSyncBilling: () => void;
   onOpenAuth: () => void;
+  onOpenLegal?: (doc: LegalDoc) => void;
 }
 
 const RAW_SUPPORT_URL = (
@@ -34,6 +36,7 @@ export function SacDrawer({
   syncing,
   onSyncBilling,
   onOpenAuth,
+  onOpenLegal,
 }: SacDrawerProps) {
   return (
     <StudioDialog
@@ -163,6 +166,26 @@ export function SacDrawer({
             <span>Falar com atendente no WhatsApp</span>
             <ExternalLink className="h-3.5 w-3.5 text-stone-400" />
           </a>
+        ) : null}
+
+        {onOpenLegal ? (
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t border-white/[0.07] pt-3 text-[11px] text-stone-500">
+            <button
+              type="button"
+              onClick={() => onOpenLegal('privacy')}
+              className="underline decoration-stone-700 underline-offset-2 hover:text-stone-300"
+            >
+              Política de Privacidade (LGPD)
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => onOpenLegal('terms')}
+              className="underline decoration-stone-700 underline-offset-2 hover:text-stone-300"
+            >
+              Termos de Uso
+            </button>
+          </div>
         ) : null}
       </div>
     </StudioDialog>

@@ -1,6 +1,7 @@
 import { Check, Crown, Lock, RefreshCw, Sparkles } from 'lucide-react';
 import clsx from 'clsx';
 import { StudioDialog } from '@/components/StudioDialog';
+import type { LegalDoc } from '@/features/legal/LegalDrawer';
 import { AuthUser, PlanStatus, PlanTier } from '@/lib/types';
 
 export interface PaywallDrawerProps {
@@ -14,6 +15,7 @@ export interface PaywallDrawerProps {
   onSelectTier: (tier: PlanTier) => void;
   onSyncBilling: () => void;
   onOpenAuth: () => void;
+  onOpenLegal?: (doc: LegalDoc) => void;
   onTrySample?: () => void;
 }
 
@@ -46,6 +48,7 @@ export function PaywallDrawer({
   onSelectTier,
   onSyncBilling,
   onOpenAuth,
+  onOpenLegal,
   onTrySample,
 }: PaywallDrawerProps) {
   return (
@@ -188,6 +191,26 @@ export function PaywallDrawer({
             />
             <span>Já pagou? Verificar pagamento</span>
           </button>
+
+          {onOpenLegal ? (
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10.5px] text-stone-500">
+              <button
+                type="button"
+                onClick={() => onOpenLegal('terms')}
+                className="underline decoration-stone-700 underline-offset-2 hover:text-stone-300"
+              >
+                Termos de Uso
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => onOpenLegal('privacy')}
+                className="underline decoration-stone-700 underline-offset-2 hover:text-stone-300"
+              >
+                Privacidade (LGPD)
+              </button>
+            </div>
+          ) : null}
         </div>
       </div>
     </StudioDialog>

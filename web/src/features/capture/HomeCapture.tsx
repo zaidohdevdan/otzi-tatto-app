@@ -12,6 +12,7 @@ import {
 import clsx from 'clsx';
 import { OtziLogo } from '@/components/OtziLogo';
 import { StudioBackdrop } from '@/components/StudioBackdrop';
+import type { LegalDoc } from '@/features/legal/LegalDrawer';
 import {
   STUDIO_DEMO_SAMPLES,
   StudioDemoSample,
@@ -29,6 +30,7 @@ export interface HomeCaptureProps {
   onOpenAuth: () => void;
   onOpenPaywall: () => void;
   onOpenSac: () => void;
+  onOpenLegal: (doc: LegalDoc) => void;
   onSelectFile: (file: File) => void;
   onSelectSample: (sample: StudioDemoSample) => void;
 }
@@ -153,6 +155,7 @@ export function HomeCapture({
   onOpenAuth,
   onOpenPaywall,
   onOpenSac,
+  onOpenLegal,
   onSelectFile,
   onSelectSample,
 }: HomeCaptureProps) {
@@ -417,8 +420,25 @@ export function HomeCapture({
         </section>
       </main>
 
-      <footer className="safe-bottom relative z-10 mx-auto mt-3 w-full max-w-4xl px-2 pt-2 text-center text-[10px] uppercase tracking-[0.18em] text-stone-600 sm:text-[11px]">
-        Ötzi Tattoo · Estúdio Digital PWA
+      <footer className="safe-bottom relative z-10 mx-auto mt-3 flex w-full max-w-4xl flex-wrap items-center justify-center gap-x-3 gap-y-1 px-2 pt-2 text-center text-[10px] uppercase tracking-[0.16em] text-stone-500 sm:text-[11px]">
+        <span>Ötzi Tattoo · Estúdio Digital PWA</span>
+        <span aria-hidden="true" className="text-stone-700">
+          ·
+        </span>
+        <button
+          type="button"
+          onClick={() => onOpenLegal('privacy')}
+          className="underline decoration-stone-700 underline-offset-2 transition-colors hover:text-stone-300"
+        >
+          Privacidade (LGPD)
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpenLegal('terms')}
+          className="underline decoration-stone-700 underline-offset-2 transition-colors hover:text-stone-300"
+        >
+          Termos de Uso
+        </button>
       </footer>
     </div>
   );

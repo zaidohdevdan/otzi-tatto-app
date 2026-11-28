@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  confirmPasswordReset,
   createBillingCheckout,
   extractTattooWithAI,
   fetchMe,
@@ -8,6 +9,7 @@ import {
   loginAccount,
   logoutAccount,
   removeBackgroundWithAI,
+  requestPasswordReset,
   subscribePlan,
   validateImageForUpload,
 } from '@/lib/stencilApi';
@@ -251,5 +253,38 @@ describe('web stencilApi (HttpOnly cookies + CSRF)', () => {
         }),
       })
     );
+  });
+
+  it('requests password reset and confirms new password against auth endpoints', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          message: 'Se existir uma conta com este e-mail, enviaremos um link.',
+        }),
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          message: 'Senha redefinida com sucesso.',
+        }),
+      } as unknown as Response);
+    globalThis.fetch = fetchMock;
+
+    const forgotMsg = await requestPasswordReset('artista@otzi.test');
+    expect(forgotMsg).toContain('enviaremos um link');
+    expect(fetchMock.mock.calls[0][0]).toContain(
+      '/api/v1/auth/forgot-password'
+    );
+
+    const resetMsg = await confirmPasswordReset(
+      'tok_abc_123456',
+      'novaSenha123'
+    );
+    expect(resetMsg).toContain('redefinida com sucesso');
+    expect(fetchMock.mock.calls[1][0]).toContain('/api/v1/auth/reset-password');
   });
 });

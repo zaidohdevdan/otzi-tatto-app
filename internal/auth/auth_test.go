@@ -161,3 +161,75 @@ func TestLogoutRevokesTokenAndDeleteAccountRemovesUser(t *testing.T) {
 		t.Fatalf("expected deleted user login to fail, got %v", err)
 	}
 }
+
+func TestPasswordResetLifecycleAndSessionRevocation(t *testing.T) {
+	dataPath := filepath.Join(t.TempDir(), "users_reset.json")
+	secret := []byte("0123456789abcdef0123456789abcdef")
+
+	svc, err := NewService(dataPath, secret)
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	svc.nowFn = func() time.Time { return now }
+
+	user, oldJWT, err := svc.Register("Lucas Ink", "lucas@otzi.test", "senhaAntiga123")
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	// Unknown email must return found=false without error.
+	if _, tok, found, err := svc.RequestPasswordReset("naoexiste@otzi.test"); err != nil || found || tok != "" {
+		t.Fatalf("expected found=false err=nil for unknown email, got found=%v tok=%q err=%v", found, tok, err)
+	}
+
+	resetUser, rawToken, found, err := svc.RequestPasswordReset("LUCAS@otzi.test")
+	if err != nil || !found || resetUser.ID != user.ID || len(rawToken) < 20 {
+		t.Fatalf("RequestPasswordReset failed: found=%v user=%+v err=%v", found, resetUser, err)
+	}
+
+	// Short password must be rejected without consuming token.
+	if _, err := svc.ResetPassword(rawToken, "123"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for short password, got %v", err)
+	}
+
+	// Expired token must fail after 31 minutes.
+	svc.nowFn = func() time.Time { return now.Add(31 * time.Minute) }
+	if _, err := svc.ResetPassword(rawToken, "novaSenhaForte123"); !errors.Is(err, ErrInvalidResetToken) {
+		t.Fatalf("expected ErrInvalidResetToken after expiry, got %v", err)
+	}
+
+	// Issue fresh token and reset within window.
+	svc.nowFn = func() time.Time { return now.Add(32 * time.Minute) }
+	_, freshToken, found, err := svc.RequestPasswordReset("lucas@otzi.test")
+	if err != nil || !found {
+		t.Fatalf("second RequestPasswordReset failed: found=%v err=%v", found, err)
+	}
+	resetUID, err := svc.ResetPassword(freshToken, "novaSenhaForte123")
+	if err != nil || resetUID != user.ID {
+		t.Fatalf("ResetPassword failed: uid=%q err=%v", resetUID, err)
+	}
+
+	// Single-use token cannot be reused.
+	if _, err := svc.ResetPassword(freshToken, "outraSenhaForte123"); !errors.Is(err, ErrInvalidResetToken) {
+		t.Fatalf("expected ErrInvalidResetToken on reuse, got %v", err)
+	}
+
+	// Old JWT must be invalidated by token_version bump.
+	if _, err := svc.VerifyActiveUser(oldJWT); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("expected old JWT to be revoked after password reset, got %v", err)
+	}
+
+	// Old password fails; new password succeeds across disk reload.
+	reloaded, err := NewService(dataPath, secret)
+	if err != nil {
+		t.Fatalf("reload NewService: %v", err)
+	}
+	if _, _, err := reloaded.Login("lucas@otzi.test", "senhaAntiga123"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected old password to fail, got %v", err)
+	}
+	loggedUser, newJWT, err := reloaded.Login("lucas@otzi.test", "novaSenhaForte123")
+	if err != nil || loggedUser.ID != user.ID || newJWT == "" {
+		t.Fatalf("expected new password login to succeed, got user=%+v err=%v", loggedUser, err)
+	}
+}

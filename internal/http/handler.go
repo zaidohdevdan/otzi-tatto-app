@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -23,6 +24,7 @@ import (
 	"otzi-tattoo-api/internal/ai"
 	"otzi-tattoo-api/internal/auth"
 	"otzi-tattoo-api/internal/billing"
+	"otzi-tattoo-api/internal/mail"
 	"otzi-tattoo-api/internal/plan"
 	"otzi-tattoo-api/internal/stencil"
 	"otzi-tattoo-api/internal/store"
@@ -36,6 +38,7 @@ const (
 	stdRateLimitPerMin    = 120
 	aiRateLimitPerMin     = 10
 	authRateLimitPerMin   = 20
+	forgotRateLimitPerMin = 5
 )
 
 type reqIDKey struct{}
@@ -96,13 +99,16 @@ func responseLogLevel(status int) string {
 
 // ServerConfig configures dependencies and optional database readiness checks.
 type ServerConfig struct {
-	Jobs        *store.JobStore
-	Extractor   ai.TattooExtractor
-	Auth        *auth.Service
-	Plans       *plan.Store
-	Billing     *billing.Service
-	StorageMode string
-	HealthCheck func(context.Context) error
+	Jobs             *store.JobStore
+	Extractor        ai.TattooExtractor
+	Auth             *auth.Service
+	Plans            *plan.Store
+	Billing          *billing.Service
+	Mailer           mail.Sender
+	PublicURL        string
+	AIGlobalDailyCap int
+	StorageMode      string
+	HealthCheck      func(context.Context) error
 }
 
 // Server exposes the Ötzi Tattoo HTTP API.
@@ -112,12 +118,16 @@ type Server struct {
 	plans          *plan.Store
 	auth           *auth.Service
 	billing        *billing.Service
+	mailer         mail.Sender
+	publicURL      string
+	aiGlobalGuard  *globalAIDailyGuard
 	extractor      ai.TattooExtractor
 	storageMode    string
 	healthCheck    func(context.Context) error
 	stdLimiter     *ipRateLimiter
 	aiLimiter      *ipRateLimiter
 	authLimiter    *ipRateLimiter
+	forgotLimiter  *ipRateLimiter
 	allowedOrigins []string
 	mux            *http.ServeMux
 	reqSeq         atomic.Uint64
@@ -163,6 +173,10 @@ func NewServerWithDeps(cfg ServerConfig) http.Handler {
 	if billingSvc == nil {
 		billingSvc = billing.NewService(billing.Config{Mode: billing.ModeMock}, planStore)
 	}
+	mailer := cfg.Mailer
+	if mailer == nil {
+		mailer = mail.NewSMTPSender(mail.SMTPConfig{IsProduction: false})
+	}
 	storageMode := strings.TrimSpace(cfg.StorageMode)
 	if storageMode == "" {
 		storageMode = "memory"
@@ -174,18 +188,24 @@ func NewServerWithDeps(cfg ServerConfig) http.Handler {
 		plans:          planStore,
 		auth:           authSvc,
 		billing:        billingSvc,
+		mailer:         mailer,
+		publicURL:      strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/"),
+		aiGlobalGuard:  newGlobalAIDailyGuard(cfg.AIGlobalDailyCap),
 		extractor:      cfg.Extractor,
 		storageMode:    storageMode,
 		healthCheck:    cfg.HealthCheck,
 		stdLimiter:     newIPRateLimiterWithProxies(stdRateLimitPerMin, time.Minute, trustedProxies),
 		aiLimiter:      newIPRateLimiterWithProxies(aiRateLimitPerMin, time.Minute, trustedProxies),
 		authLimiter:    newIPRateLimiterWithProxies(authRateLimitPerMin, time.Minute, trustedProxies),
+		forgotLimiter:  newIPRateLimiterWithProxies(forgotRateLimitPerMin, time.Minute, trustedProxies),
 		allowedOrigins: parseAllowedOrigins(os.Getenv("ALLOWED_ORIGINS")),
 		mux:            http.NewServeMux(),
 	}
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("POST /api/v1/auth/register", s.handleAuthRegister)
 	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleAuthLogin)
+	s.mux.HandleFunc("POST /api/v1/auth/forgot-password", s.handleAuthForgotPassword)
+	s.mux.HandleFunc("POST /api/v1/auth/reset-password", s.handleAuthResetPassword)
 	s.mux.HandleFunc("POST /api/v1/auth/logout", s.handleAuthLogout)
 	s.mux.HandleFunc("GET /api/v1/auth/me", s.handleAuthMe)
 	s.mux.HandleFunc("DELETE /api/v1/auth/me", s.handleAuthDelete)
@@ -299,10 +319,12 @@ func (s *Server) withCSRFProtection(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost || r.Method == http.MethodDelete || r.Method == http.MethodPut || r.Method == http.MethodPatch {
 			path := r.URL.Path
-			// Exempt public webhook ingestion and unauthenticated login/register bootstrap.
+			// Exempt public webhook ingestion and unauthenticated auth/reset bootstrap.
 			exempt := strings.HasPrefix(path, "/api/v1/webhooks/") ||
 				path == "/api/v1/auth/login" ||
-				path == "/api/v1/auth/register"
+				path == "/api/v1/auth/register" ||
+				path == "/api/v1/auth/forgot-password" ||
+				path == "/api/v1/auth/reset-password"
 			if !exempt && strings.TrimSpace(r.Header.Get("Authorization")) == "" {
 				if _, hasCookie := readSessionCookie(r); hasCookie {
 					csrfCookie, err := r.Cookie(csrfCookieName)
@@ -527,6 +549,97 @@ func (s *Server) handleAuthDelete(w http.ResponseWriter, r *http.Request) {
 	s.aiCache.DeleteByOwner(subjectKey)
 	log.Printf("[REQ #%04d] [AUTH] deleted user=%s", reqID, user.ID)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleAuthForgotPassword(w http.ResponseWriter, r *http.Request) {
+	reqID := reqIDFromContext(r.Context())
+	if !s.forgotLimiter.Allow(r) {
+		log.Printf("[REQ #%04d] [AUTH] forgot-password rate-limited", reqID)
+		http.Error(w, "Muitas solicitações de recuperação. Aguarde um minuto e tente novamente.", http.StatusTooManyRequests)
+		return
+	}
+	var body struct {
+		Email string `json:"email"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		log.Printf("[REQ #%04d] [AUTH] forgot-password invalid JSON: %v", reqID, err)
+		http.Error(w, "JSON inválido para recuperação de senha.", http.StatusBadRequest)
+		return
+	}
+	resetUser, rawToken, found, err := s.auth.RequestPasswordResetContext(r.Context(), body.Email)
+	if err != nil {
+		if errors.Is(err, auth.ErrInvalidInput) {
+			http.Error(w, strings.TrimPrefix(err.Error(), auth.ErrInvalidInput.Error()+": "), http.StatusBadRequest)
+			return
+		}
+		log.Printf("[REQ #%04d] [AUTH] forgot-password error: %v", reqID, err)
+		http.Error(w, "Não foi possível processar a solicitação agora.", http.StatusInternalServerError)
+		return
+	}
+	if found && s.mailer != nil {
+		baseURL := s.publicURL
+		if baseURL == "" {
+			baseURL = requestPublicOrigin(r)
+		}
+		if baseURL == "" {
+			baseURL = "http://127.0.0.1:5173"
+		}
+		resetURL := strings.TrimRight(baseURL, "/") + "/#reset_token=" + url.QueryEscape(rawToken)
+		mailCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		if err := s.mailer.SendPasswordReset(mailCtx, resetUser.Email, resetUser.Name, resetURL); err != nil {
+			log.Printf("[REQ #%04d] [AUTH] forgot-password mail failed user=%s provider=%s err=%v", reqID, resetUser.ID, s.mailer.ProviderName(), err)
+		} else {
+			log.Printf("[REQ #%04d] [AUTH] forgot-password mail dispatched user=%s provider=%s", reqID, resetUser.ID, s.mailer.ProviderName())
+		}
+	} else {
+		log.Printf("[REQ #%04d] [AUTH] forgot-password no matching account", reqID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": "Se existir uma conta com este e-mail, enviaremos um link de recuperação válido por 30 minutos.",
+	})
+}
+
+func (s *Server) handleAuthResetPassword(w http.ResponseWriter, r *http.Request) {
+	reqID := reqIDFromContext(r.Context())
+	if !s.authLimiter.Allow(r) {
+		log.Printf("[REQ #%04d] [AUTH] reset-password rate-limited", reqID)
+		http.Error(w, "Muitas tentativas. Aguarde um minuto e tente novamente.", http.StatusTooManyRequests)
+		return
+	}
+	var body struct {
+		Token       string `json:"token"`
+		NewPassword string `json:"new_password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		log.Printf("[REQ #%04d] [AUTH] reset-password invalid JSON: %v", reqID, err)
+		http.Error(w, "JSON inválido para redefinição de senha.", http.StatusBadRequest)
+		return
+	}
+	userID, err := s.auth.ResetPasswordContext(r.Context(), body.Token, body.NewPassword)
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrInvalidInput):
+			http.Error(w, strings.TrimPrefix(err.Error(), auth.ErrInvalidInput.Error()+": "), http.StatusBadRequest)
+		case errors.Is(err, auth.ErrInvalidResetToken):
+			log.Printf("[REQ #%04d] [AUTH] reset-password invalid/expired token", reqID)
+			http.Error(w, "Link de recuperação inválido ou expirado. Solicite um novo.", http.StatusBadRequest)
+		default:
+			log.Printf("[REQ #%04d] [AUTH] reset-password error: %v", reqID, err)
+			http.Error(w, "Não foi possível redefinir a senha.", http.StatusInternalServerError)
+		}
+		return
+	}
+	clearAuthCookies(w, r)
+	subjectKey := "user:" + userID
+	s.jobs.DeleteByOwner(subjectKey)
+	s.aiCache.DeleteByOwner(subjectKey)
+	log.Printf("[REQ #%04d] [AUTH] reset-password completed user=%s", reqID, userID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": "Senha redefinida com sucesso. Faça login com sua nova senha.",
+	})
 }
 
 func (s *Server) handleGetPlan(w http.ResponseWriter, r *http.Request) {
@@ -876,15 +989,19 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if dbOK {
 		log.Printf("[REQ #%04d] [HEALTH] ok engine=%s provider=%s storage=%s", reqID, engine, provider, s.storageMode)
 	}
+	globalUsed, globalCap := s.aiGlobalGuard.Status(time.Now())
 	w.WriteHeader(statusCode)
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status":        statusText,
-		"engine":        engine,
-		"ai_extraction": aiEnabled,
-		"ai_provider":   provider,
-		"storage":       s.storageMode,
-		"billing_mode":  s.billing.Mode(),
-		"db_ok":         dbOK,
+		"status":               statusText,
+		"engine":               engine,
+		"ai_extraction":        aiEnabled,
+		"ai_provider":          provider,
+		"ai_global_daily_used": globalUsed,
+		"ai_global_daily_cap":  globalCap,
+		"mail_configured":      s.mailer != nil && s.mailer.IsConfigured(),
+		"storage":              s.storageMode,
+		"billing_mode":         s.billing.Mode(),
+		"db_ok":                dbOK,
 	})
 }
 
@@ -1267,8 +1384,20 @@ func (s *Server) handleAIOperation(w http.ResponseWriter, r *http.Request, force
 		log.Printf("[REQ #%04d] [EXTRACT-AI] cache_hit task=%s job=%s tier=%s hd=%v provider=%s key=%s",
 			reqID, task, jobID, planStatus.Tier, hdMode, provider, cacheKey[:12])
 	} else {
+		aiCallNow := time.Now()
+		globalUsed, globalCap, globalOK := s.aiGlobalGuard.TryAcquire(aiCallNow)
+		if !globalOK {
+			log.Printf("[REQ #%04d] [EXTRACT-AI] [ALERT] global daily cap reached used=%d cap=%d", reqID, globalUsed, globalCap)
+			http.Error(w, "Limite diário global de segurança da IA atingido hoje. Tente novamente amanhã.", http.StatusServiceUnavailable)
+			return
+		}
+		if globalCap > 0 && globalUsed*5 >= globalCap*4 {
+			log.Printf("[REQ #%04d] [EXTRACT-AI] [ALERT] global daily AI usage high used=%d cap=%d", reqID, globalUsed, globalCap)
+		}
+
 		quotaRes := s.plans.ConsumeAIQuotaDetailed(subjectKey)
 		if !quotaRes.Allowed {
+			s.aiGlobalGuard.Release(aiCallNow)
 			log.Printf("[REQ #%04d] [EXTRACT-AI] quota exhausted task=%s subject=%s tier=%s reason=%s", reqID, task, subjectKey, planStatus.Tier, quotaRes.ExhaustedReason)
 			http.Error(w, quotaExhaustedMessage(quotaRes), http.StatusPaymentRequired)
 			return
@@ -1287,7 +1416,8 @@ func (s *Server) handleAIOperation(w http.ResponseWriter, r *http.Request, force
 			return s.extractor.ExtractTattoo(callCtx, oriented)
 		})
 		if err != nil {
-			// Refund reserved AI credit when upstream provider fails or times out.
+			// Refund reserved AI credit and release global counter when upstream provider fails or times out.
+			s.aiGlobalGuard.Release(aiCallNow)
 			s.plans.RefundAIQuota(subjectKey, quotaRes.IsLifetime)
 			log.Printf("[REQ #%04d] [EXTRACT-AI] failed+refunded task=%s job=%s provider=%s err=%v", reqID, task, jobID, s.extractor.ProviderName(), err)
 			switch {

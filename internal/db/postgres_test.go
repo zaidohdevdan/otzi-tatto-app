@@ -137,6 +137,30 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 	if _, err := authSvc.VerifyActiveUser(token); !errors.Is(err, auth.ErrInvalidToken) {
 		t.Fatalf("expected revoked postgres JWT to fail VerifyActiveUser, got %v", err)
 	}
+
+	// Verify Password Reset lifecycle + session revocation in PostgreSQL.
+	_, freshJWT, err := authSvc.Login(email, "segredo123")
+	if err != nil {
+		t.Fatalf("Login before password reset postgres: %v", err)
+	}
+	_, rawResetTok, found, err := authSvc.RequestPasswordReset(email)
+	if err != nil || !found || rawResetTok == "" {
+		t.Fatalf("RequestPasswordReset postgres: found=%v err=%v", found, err)
+	}
+	resetUID, err := authSvc.ResetPassword(rawResetTok, "novaSenhaPg123")
+	if err != nil || resetUID != user.ID {
+		t.Fatalf("ResetPassword postgres: uid=%q err=%v", resetUID, err)
+	}
+	if _, err := authSvc.ResetPassword(rawResetTok, "outraSenhaPg123"); !errors.Is(err, auth.ErrInvalidResetToken) {
+		t.Fatalf("expected reused reset token to fail in postgres, got %v", err)
+	}
+	if _, err := authSvc.VerifyActiveUser(freshJWT); !errors.Is(err, auth.ErrInvalidToken) {
+		t.Fatalf("expected pre-reset JWT to be revoked in postgres, got %v", err)
+	}
+	if _, _, err := authSvc.Login(email, "novaSenhaPg123"); err != nil {
+		t.Fatalf("Login with new password postgres: %v", err)
+	}
+
 	if err := authSvc.DeleteAccount(user.ID); err != nil {
 		t.Fatalf("DeleteAccount postgres: %v", err)
 	}

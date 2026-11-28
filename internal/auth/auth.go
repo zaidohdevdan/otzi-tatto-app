@@ -27,6 +27,7 @@ const (
 	pbkdf2SaltBytes  = 16
 	pbkdf2KeyBytes   = 32
 	tokenTTL         = 24 * time.Hour
+	passwordResetTTL = 30 * time.Minute
 	hashScheme       = "pbkdf2_sha256"
 )
 
@@ -35,6 +36,7 @@ var (
 	ErrEmailTaken         = errors.New("este e-mail já está cadastrado")
 	ErrInvalidCredentials = errors.New("e-mail ou senha incorretos")
 	ErrInvalidToken       = errors.New("sessão inválida ou expirada")
+	ErrInvalidResetToken  = errors.New("link de recuperação inválido ou expirado")
 	ErrUserNotFound       = errors.New("usuário não encontrado")
 )
 
@@ -63,6 +65,8 @@ type UserRepository interface {
 	FindByID(ctx context.Context, id string) (StoredUser, bool, error)
 	BumpTokenVersion(ctx context.Context, userID string) error
 	Delete(ctx context.Context, userID string) error
+	CreatePasswordReset(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error
+	ConsumePasswordReset(ctx context.Context, tokenHash, newPasswordHash string, now time.Time) (userID string, ok bool, err error)
 }
 
 // Claims represents validated HS256 JWT session claims.
@@ -75,8 +79,16 @@ type Claims struct {
 	ExpiresAt    int64  `json:"exp"`
 }
 
+type passwordResetRecord struct {
+	UserID    string     `json:"user_id"`
+	TokenHash string     `json:"token_hash"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	UsedAt    *time.Time `json:"used_at,omitempty"`
+}
+
 type persistedUsersFile struct {
-	Users []StoredUser `json:"users"`
+	Users          []StoredUser          `json:"users"`
+	PasswordResets []passwordResetRecord `json:"password_resets,omitempty"`
 }
 
 type fileUserRepo struct {
@@ -84,6 +96,7 @@ type fileUserRepo struct {
 	dataPath string
 	byID     map[string]StoredUser
 	byEmail  map[string]string
+	resets   map[string]passwordResetRecord
 }
 
 func newFileUserRepo(dataPath string) (*fileUserRepo, error) {
@@ -91,6 +104,7 @@ func newFileUserRepo(dataPath string) (*fileUserRepo, error) {
 		dataPath: strings.TrimSpace(dataPath),
 		byID:     make(map[string]StoredUser),
 		byEmail:  make(map[string]string),
+		resets:   make(map[string]passwordResetRecord),
 	}
 	if r.dataPath != "" {
 		if err := r.loadLocked(); err != nil {
@@ -165,10 +179,73 @@ func (r *fileUserRepo) Delete(_ context.Context, userID string) error {
 	}
 	delete(r.byID, userID)
 	delete(r.byEmail, rec.Email)
+	for tokHash, resetRec := range r.resets {
+		if resetRec.UserID == userID {
+			delete(r.resets, tokHash)
+		}
+	}
 	if r.dataPath != "" {
 		return r.saveLocked()
 	}
 	return nil
+}
+
+func (r *fileUserRepo) CreatePasswordReset(_ context.Context, userID, tokenHash string, expiresAt time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.byID[userID]; !ok {
+		return ErrUserNotFound
+	}
+	now := time.Now().UTC()
+	for hash, rec := range r.resets {
+		if rec.UserID == userID && rec.UsedAt == nil {
+			delete(r.resets, hash)
+		} else if rec.ExpiresAt.Add(24 * time.Hour).Before(now) {
+			delete(r.resets, hash)
+		}
+	}
+	r.resets[tokenHash] = passwordResetRecord{
+		UserID:    userID,
+		TokenHash: tokenHash,
+		ExpiresAt: expiresAt.UTC(),
+	}
+	if r.dataPath != "" {
+		return r.saveLocked()
+	}
+	return nil
+}
+
+func (r *fileUserRepo) ConsumePasswordReset(_ context.Context, tokenHash, newPasswordHash string, now time.Time) (string, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec, ok := r.resets[tokenHash]
+	if !ok || rec.UsedAt != nil || !rec.ExpiresAt.After(now.UTC()) {
+		return "", false, nil
+	}
+	userRec, exists := r.byID[rec.UserID]
+	if !exists {
+		return "", false, nil
+	}
+	if userRec.TokenVersion <= 0 {
+		userRec.TokenVersion = 1
+	}
+	userRec.PasswordHash = newPasswordHash
+	userRec.TokenVersion++
+	r.byID[rec.UserID] = userRec
+
+	usedAt := now.UTC()
+	for h, resetRec := range r.resets {
+		if resetRec.UserID == rec.UserID && resetRec.UsedAt == nil {
+			resetRec.UsedAt = &usedAt
+			r.resets[h] = resetRec
+		}
+	}
+	if r.dataPath != "" {
+		if err := r.saveLocked(); err != nil {
+			return "", false, err
+		}
+	}
+	return rec.UserID, true, nil
 }
 
 func (r *fileUserRepo) loadLocked() error {
@@ -196,6 +273,12 @@ func (r *fileUserRepo) loadLocked() error {
 		r.byID[rec.ID] = rec
 		r.byEmail[rec.Email] = rec.ID
 	}
+	for _, resetRec := range file.PasswordResets {
+		if resetRec.TokenHash == "" || resetRec.UserID == "" {
+			continue
+		}
+		r.resets[resetRec.TokenHash] = resetRec
+	}
 	return nil
 }
 
@@ -208,7 +291,11 @@ func (r *fileUserRepo) saveLocked() error {
 	for _, u := range r.byID {
 		users = append(users, u)
 	}
-	raw, err := json.MarshalIndent(persistedUsersFile{Users: users}, "", "  ")
+	resets := make([]passwordResetRecord, 0, len(r.resets))
+	for _, rr := range r.resets {
+		resets = append(resets, rr)
+	}
+	raw, err := json.MarshalIndent(persistedUsersFile{Users: users, PasswordResets: resets}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode auth store: %w", err)
 	}
@@ -505,6 +592,72 @@ func (s *Service) RefreshSession(userID string) (User, string, error) {
 		return User{}, "", err
 	}
 	return rec.User, token, nil
+}
+
+// RequestPasswordReset generates a short-lived password reset token when email matches a registered account.
+// If no account matches, it returns found=false and err=nil so callers can respond uniformly.
+func (s *Service) RequestPasswordReset(email string) (User, string, bool, error) {
+	return s.RequestPasswordResetContext(context.Background(), email)
+}
+
+// RequestPasswordResetContext respects ctx cancellation while issuing a password reset token.
+func (s *Service) RequestPasswordResetContext(ctx context.Context, email string) (User, string, bool, error) {
+	cleanEmail, ok := normalizeAndValidateEmail(email)
+	if !ok {
+		return User{}, "", false, fmt.Errorf("%w: informe um e-mail válido", ErrInvalidInput)
+	}
+	rec, exists, err := s.repo.FindByEmail(ctx, cleanEmail)
+	if err != nil {
+		return User{}, "", false, err
+	}
+	if !exists {
+		return User{}, "", false, nil
+	}
+	var rawBytes [32]byte
+	if _, err := rand.Read(rawBytes[:]); err != nil {
+		return User{}, "", false, fmt.Errorf("generate reset token: %w", err)
+	}
+	rawToken := base64.RawURLEncoding.EncodeToString(rawBytes[:])
+	tokenHash := hashResetToken(rawToken)
+	expiresAt := s.nowFn().UTC().Add(passwordResetTTL)
+	if err := s.repo.CreatePasswordReset(ctx, rec.ID, tokenHash, expiresAt); err != nil {
+		return User{}, "", false, err
+	}
+	return rec.User, rawToken, true, nil
+}
+
+// ResetPassword validates the single-use reset token, updates the password hash,
+// and bumps token_version to revoke all active sessions.
+func (s *Service) ResetPassword(rawToken, newPassword string) (string, error) {
+	return s.ResetPasswordContext(context.Background(), rawToken, newPassword)
+}
+
+// ResetPasswordContext respects ctx cancellation while consuming a password reset token.
+func (s *Service) ResetPasswordContext(ctx context.Context, rawToken, newPassword string) (string, error) {
+	cleanToken := strings.TrimSpace(rawToken)
+	if len(cleanToken) < 20 || len(cleanToken) > 256 {
+		return "", ErrInvalidResetToken
+	}
+	if len(newPassword) < 8 || len(newPassword) > 128 {
+		return "", fmt.Errorf("%w: a nova senha deve ter entre 8 e 128 caracteres", ErrInvalidInput)
+	}
+	hash, err := HashPassword(newPassword)
+	if err != nil {
+		return "", err
+	}
+	userID, ok, err := s.repo.ConsumePasswordReset(ctx, hashResetToken(cleanToken), hash, s.nowFn().UTC())
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", ErrInvalidResetToken
+	}
+	return userID, nil
+}
+
+func hashResetToken(rawToken string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(rawToken)))
+	return hex.EncodeToString(sum[:])
 }
 
 func (s *Service) issueToken(rec StoredUser) (string, error) {
