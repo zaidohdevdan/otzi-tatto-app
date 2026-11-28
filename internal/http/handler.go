@@ -191,7 +191,9 @@ func NewServerWithDeps(cfg ServerConfig) http.Handler {
 	s.mux.HandleFunc("DELETE /api/v1/auth/me", s.handleAuthDelete)
 	s.mux.HandleFunc("GET /api/v1/plan", s.handleGetPlan)
 	s.mux.HandleFunc("POST /api/v1/plan/subscribe", s.handleSubscribePlan)
+	s.mux.HandleFunc("POST /api/v1/billing/checkout", s.handleBillingCheckout)
 	s.mux.HandleFunc("POST /api/v1/billing/sync", s.handleBillingSync)
+	s.mux.HandleFunc("POST /api/v1/webhooks/mercadopago", s.handleMercadoPagoWebhook)
 	s.mux.HandleFunc("POST /api/v1/webhooks/revenuecat", s.handleRevenueCatWebhook)
 	s.mux.HandleFunc("POST /api/v1/stencil", s.handleCreateStencil)
 	s.mux.HandleFunc("POST /api/v1/stencil/{jobId}/reprocess", s.handleReprocessStencil)
@@ -569,7 +571,11 @@ func (s *Server) handleSubscribePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	if tier != plan.TierDemo && s.billing.IsLive() {
 		log.Printf("[REQ #%04d] [PLAN] manual subscribe blocked in live billing mode subject=%s tier=%s", reqID, subjectKey, tier)
-		http.Error(w, "Assinaturas pagas devem ser concluídas pela App Store ou Google Play.", http.StatusForbidden)
+		msg := "Assinaturas pagas devem ser concluídas pela App Store ou Google Play."
+		if s.billing.Mode() == billing.ModeMercadoPago {
+			msg = "Assinaturas pagas devem ser concluídas pelo checkout do Mercado Pago."
+		}
+		http.Error(w, msg, http.StatusForbidden)
 		return
 	}
 	st, ok := s.plans.SetTier(subjectKey, tier)
@@ -612,6 +618,143 @@ func (s *Server) handleBillingSync(w http.ResponseWriter, r *http.Request) {
 	st = s.withBillingMode(st)
 	log.Printf("[REQ #%04d] [BILLING] sync subject=%s tier=%s mode=%s", reqID, subjectKey, st.Tier, st.BillingMode)
 	writeJSON(w, http.StatusOK, st)
+}
+
+func requestPublicOrigin(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); strings.HasPrefix(origin, "https://") || strings.HasPrefix(origin, "http://") {
+		return strings.TrimRight(origin, "/")
+	}
+	if host := strings.TrimSpace(r.Host); host != "" {
+		scheme := "http"
+		if isHTTPSRequest(r) {
+			scheme = "https"
+		}
+		return scheme + "://" + host
+	}
+	return ""
+}
+
+func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
+	reqID := reqIDFromContext(r.Context())
+	if !s.stdLimiter.Allow(r) {
+		log.Printf("[REQ #%04d] [BILLING] checkout rate-limited", reqID)
+		http.Error(w, "Muitas requisições. Aguarde um instante e tente novamente.", http.StatusTooManyRequests)
+		return
+	}
+	subjectKey, user, authErr := s.resolveIdentity(r)
+	if authErr != nil || user == nil {
+		log.Printf("[REQ #%04d] [BILLING] checkout unauthorized err=%v", reqID, authErr)
+		http.Error(w, "Faça login ou crie uma conta para assinar um plano.", http.StatusUnauthorized)
+		return
+	}
+	if s.billing.Mode() != billing.ModeMercadoPago || !s.billing.HasMercadoPagoConfig() {
+		log.Printf("[REQ #%04d] [BILLING] mp checkout unavailable mode=%s", reqID, s.billing.Mode())
+		http.Error(w, "Checkout do Mercado Pago não configurado no servidor.", http.StatusServiceUnavailable)
+		return
+	}
+
+	var body struct {
+		Tier string `json:"tier"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		log.Printf("[REQ #%04d] [BILLING] checkout invalid JSON err=%v", reqID, err)
+		http.Error(w, "JSON inválido para checkout.", http.StatusBadRequest)
+		return
+	}
+	tier, ok := plan.ParseTier(body.Tier)
+	if !ok || tier == plan.TierDemo {
+		log.Printf("[REQ #%04d] [BILLING] checkout invalid tier=%q", reqID, body.Tier)
+		http.Error(w, "Escolha o plano Plus ou Pro para gerar o pagamento.", http.StatusBadRequest)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	sess, err := s.billing.CreateMercadoPagoCheckout(ctx, billing.CheckoutRequest{
+		UserID:        user.ID,
+		Email:         user.Email,
+		Name:          user.Name,
+		Tier:          tier,
+		ReturnBaseURL: requestPublicOrigin(r),
+	})
+	if err != nil {
+		log.Printf("[REQ #%04d] [BILLING] mp checkout failed subject=%s tier=%s err=%v", reqID, subjectKey, tier, err)
+		if errors.Is(err, billing.ErrCheckoutUnavailable) {
+			http.Error(w, "Checkout do Mercado Pago não configurado no servidor.", http.StatusServiceUnavailable)
+			return
+		}
+		if errors.Is(err, billing.ErrUpstreamRejected) {
+			http.Error(w, "Não foi possível gerar o link de pagamento agora. Tente em instantes.", http.StatusBadGateway)
+			return
+		}
+		http.Error(w, "Erro ao iniciar checkout.", http.StatusInternalServerError)
+		return
+	}
+
+	log.Printf("[REQ #%04d] [BILLING] mp checkout created subject=%s tier=%s pref=%s sandbox=%v", reqID, subjectKey, tier, sess.PreferenceID, sess.Sandbox)
+	writeJSON(w, http.StatusOK, sess)
+}
+
+func (s *Server) handleMercadoPagoWebhook(w http.ResponseWriter, r *http.Request) {
+	reqID := reqIDFromContext(r.Context())
+	if !s.billing.HasMercadoPagoConfig() {
+		log.Printf("[REQ #%04d] [WEBHOOK] mercadopago unconfigured", reqID)
+		http.Error(w, "Webhook Mercado Pago não configurado no servidor.", http.StatusServiceUnavailable)
+		return
+	}
+
+	rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			log.Printf("[REQ #%04d] [WEBHOOK] mercadopago payload too large", reqID)
+			http.Error(w, "Payload de webhook excede 64 KB.", http.StatusRequestEntityTooLarge)
+			return
+		}
+		log.Printf("[REQ #%04d] [WEBHOOK] mercadopago read body error=%v", reqID, err)
+		http.Error(w, "Falha ao ler payload de webhook.", http.StatusBadRequest)
+		return
+	}
+
+	queryDataID := r.URL.Query().Get("data.id")
+	if queryDataID == "" {
+		queryDataID = r.URL.Query().Get("id")
+	}
+	dataID := billing.ExtractMercadoPagoDataID(queryDataID, rawBody)
+	if !s.billing.VerifyMercadoPagoSignature(r.Header.Get("x-signature"), r.Header.Get("x-request-id"), dataID) {
+		log.Printf("[REQ #%04d] [WEBHOOK] mercadopago invalid signature data_id=%q", reqID, dataID)
+		http.Error(w, "Assinatura inválida.", http.StatusUnauthorized)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	res, err := s.billing.HandleMercadoPagoWebhook(ctx, queryDataID, rawBody)
+	if err != nil {
+		log.Printf("[REQ #%04d] [WEBHOOK] mercadopago error=%v", reqID, err)
+		if errors.Is(err, billing.ErrInvalidPayload) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if errors.Is(err, billing.ErrUpstreamRejected) {
+			http.Error(w, "Falha ao consultar pagamento no Mercado Pago.", http.StatusBadGateway)
+			return
+		}
+		http.Error(w, "Erro ao processar evento do Mercado Pago.", http.StatusInternalServerError)
+		return
+	}
+
+	log.Printf("[REQ #%04d] [WEBHOOK] mercadopago type=%s dup=%v tier=%s", reqID, res.EventType, res.Duplicate, res.Tier)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        res.OK,
+		"duplicate": res.Duplicate,
+		"tier":      res.Tier,
+	})
 }
 
 func (s *Server) handleRevenueCatWebhook(w http.ResponseWriter, r *http.Request) {

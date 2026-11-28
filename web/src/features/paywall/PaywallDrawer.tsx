@@ -149,7 +149,9 @@ export function PaywallDrawer({
                   ? `Plano atual (${item.label})`
                   : item.tier === 'demo'
                     ? 'Voltar ao Demo'
-                    : `Ativar ${item.label}`}
+                    : plan.billingMode === 'mercadopago'
+                      ? `Pagar ${item.label} (Pix / Cartão)`
+                      : `Ativar ${item.label}`}
               </button>
             </div>
           );
@@ -168,7 +170,9 @@ export function PaywallDrawer({
 
         <div className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-3.5 text-center">
           <p className="text-[11px] leading-relaxed text-stone-400">
-            Preparado para cobrança Web via Mercado Pago (Pix & Cartão).
+            {plan.billingMode === 'mercadopago'
+              ? 'Pagamento seguro via Mercado Pago · Pix instantâneo ou Cartão.'
+              : 'Preparado para cobrança Web via Mercado Pago (Pix & Cartão).'}
           </p>
           <button
             type="button"

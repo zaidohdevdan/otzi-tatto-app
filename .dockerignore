@@ -1,9 +1,12 @@
 .git
 mobile
 data
+web/node_modules
+web/dist
 .env
 .env.*
 !.env.example
+!.env.prod.example
 bin
 *.exe
 *.test

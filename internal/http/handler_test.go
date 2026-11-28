@@ -3,6 +3,9 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -1508,5 +1511,175 @@ func TestRequestAndSecurityLogging(t *testing.T) {
 	}
 	if strings.Contains(logs, secretCookieVal) || strings.Contains(logs, "secret-jwt-cookie-value") {
 		t.Fatalf("sensitive cookie or CSRF token leaked into logs:\n%s", logs)
+	}
+}
+
+func TestMercadoPagoCheckoutAndWebhookFlow(t *testing.T) {
+	const whSecret = "mp_whsec_test_123456"
+	var userID string
+
+	mpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/checkout/preferences":
+			_, _ = w.Write([]byte(`{
+				"id": "pref-http-999",
+				"init_point": "https://www.mercadopago.com.br/checkout/v1/redirect?pref_id=pref-http-999",
+				"sandbox_init_point": "https://sandbox.mercadopago.com.br/checkout/v1/redirect?pref_id=pref-http-999"
+			}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/payments/555444333":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":                 555444333,
+				"status":             "approved",
+				"external_reference": "otzi:" + userID,
+				"transaction_amount": 59.90,
+				"date_approved":      time.Now().UTC().Format(time.RFC3339),
+				"metadata": map[string]any{
+					"user_id": userID,
+					"tier":    "pro",
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/payments/search":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{
+					{
+						"id":                 555444333,
+						"status":             "approved",
+						"external_reference": "otzi:" + userID,
+						"transaction_amount": 59.90,
+						"date_approved":      time.Now().UTC().Format(time.RFC3339),
+						"metadata": map[string]any{
+							"user_id": userID,
+							"tier":    "pro",
+						},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mpSrv.Close()
+
+	jobs := store.NewJobStore(time.Minute, 10)
+	authSvc, _ := auth.NewService("", []byte("test-secret-0123456789012345678901"))
+	planStore := plan.NewStore()
+	billingSvc := billing.NewService(billing.Config{
+		Mode:            billing.ModeMercadoPago,
+		MPAccessToken:   "APP_USR-live-token",
+		MPWebhookSecret: whSecret,
+		MPAPIBaseURL:    mpSrv.URL,
+		PublicBaseURL:   "https://app.otzi.test",
+	}, planStore)
+
+	srv := NewServerWithDeps(ServerConfig{
+		Jobs:    jobs,
+		Auth:    authSvc,
+		Plans:   planStore,
+		Billing: billingSvc,
+	})
+
+	// 1. Register user via HTTP to obtain session cookies + userID.
+	regReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", strings.NewReader(`{"name":"Ana MP","email":"ana-mp@otzi.test","password":"password123"}`))
+	regReq.Header.Set("Content-Type", "application/json")
+	regRec := httptest.NewRecorder()
+	srv.ServeHTTP(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on register, got %d: %s", regRec.Code, regRec.Body.String())
+	}
+	var regResp struct {
+		User auth.User `json:"user"`
+	}
+	if err := json.Unmarshal(regRec.Body.Bytes(), &regResp); err != nil {
+		t.Fatalf("decode register: %v", err)
+	}
+	userID = regResp.User.ID
+
+	var sessionCookie, csrfCookie *http.Cookie
+	for _, c := range regRec.Result().Cookies() {
+		if c.Name == sessionCookiePlain {
+			sessionCookie = c
+		} else if c.Name == csrfCookieName {
+			csrfCookie = c
+		}
+	}
+	if sessionCookie == nil || csrfCookie == nil {
+		t.Fatalf("expected session + csrf cookies on register")
+	}
+
+	// 2. Direct /plan/subscribe for paid tier is blocked in live Mercado Pago mode.
+	subReq := httptest.NewRequest(http.MethodPost, "/api/v1/plan/subscribe", strings.NewReader(`{"tier":"pro"}`))
+	subReq.Header.Set("Content-Type", "application/json")
+	subReq.Header.Set(csrfHeaderName, csrfCookie.Value)
+	subReq.AddCookie(sessionCookie)
+	subReq.AddCookie(csrfCookie)
+	subRec := httptest.NewRecorder()
+	srv.ServeHTTP(subRec, subReq)
+	if subRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on manual /plan/subscribe in mercadopago mode, got %d", subRec.Code)
+	}
+
+	// 3. Create Checkout Pro session via authenticated CSRF-protected POST /api/v1/billing/checkout.
+	coReq := httptest.NewRequest(http.MethodPost, "/api/v1/billing/checkout", strings.NewReader(`{"tier":"pro"}`))
+	coReq.Header.Set("Content-Type", "application/json")
+	coReq.Header.Set(csrfHeaderName, csrfCookie.Value)
+	coReq.AddCookie(sessionCookie)
+	coReq.AddCookie(csrfCookie)
+	coRec := httptest.NewRecorder()
+	srv.ServeHTTP(coRec, coReq)
+	if coRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /billing/checkout, got %d: %s", coRec.Code, coRec.Body.String())
+	}
+	var coResp billing.CheckoutSession
+	if err := json.Unmarshal(coRec.Body.Bytes(), &coResp); err != nil {
+		t.Fatalf("decode checkout resp: %v", err)
+	}
+	if coResp.Provider != billing.ModeMercadoPago || coResp.PreferenceID != "pref-http-999" {
+		t.Fatalf("unexpected checkout response: %+v", coResp)
+	}
+
+	// 4. Reject invalid HMAC on /api/v1/webhooks/mercadopago (401).
+	badWhReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/mercadopago?data.id=555444333", strings.NewReader(`{"type":"payment","data":{"id":"555444333"}}`))
+	badWhReq.Header.Set("Content-Type", "application/json")
+	badWhReq.Header.Set("x-signature", "ts=1730000000,v1=invalid")
+	badWhReq.Header.Set("x-request-id", "req-mp-1")
+	badWhRec := httptest.NewRecorder()
+	srv.ServeHTTP(badWhRec, badWhReq)
+	if badWhRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on invalid MP signature, got %d", badWhRec.Code)
+	}
+
+	// 5. Valid HMAC activates Pro tier on user account.
+	manifest := "id:555444333;request-id:req-mp-1;ts:1730000000;"
+	mac := hmac.New(sha256.New, []byte(whSecret))
+	mac.Write([]byte(manifest))
+	validSig := "ts=1730000000,v1=" + hex.EncodeToString(mac.Sum(nil))
+
+	goodWhReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/mercadopago?data.id=555444333", strings.NewReader(`{"type":"payment","data":{"id":"555444333"}}`))
+	goodWhReq.Header.Set("Content-Type", "application/json")
+	goodWhReq.Header.Set("x-signature", validSig)
+	goodWhReq.Header.Set("x-request-id", "req-mp-1")
+	goodWhRec := httptest.NewRecorder()
+	srv.ServeHTTP(goodWhRec, goodWhReq)
+	if goodWhRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on valid MP webhook, got %d: %s", goodWhRec.Code, goodWhRec.Body.String())
+	}
+
+	// 6. Confirm /api/v1/billing/sync returns Pro tier cleanly.
+	syncReq := httptest.NewRequest(http.MethodPost, "/api/v1/billing/sync", nil)
+	syncReq.Header.Set(csrfHeaderName, csrfCookie.Value)
+	syncReq.AddCookie(sessionCookie)
+	syncReq.AddCookie(csrfCookie)
+	syncRec := httptest.NewRecorder()
+	srv.ServeHTTP(syncRec, syncReq)
+	if syncRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /billing/sync, got %d: %s", syncRec.Code, syncRec.Body.String())
+	}
+	var synced plan.Status
+	if err := json.Unmarshal(syncRec.Body.Bytes(), &synced); err != nil {
+		t.Fatalf("decode sync resp: %v", err)
+	}
+	if synced.Tier != plan.TierPro || synced.BillingMode != billing.ModeMercadoPago {
+		t.Fatalf("expected synced Pro via mercadopago, got %+v", synced)
 	}
 }

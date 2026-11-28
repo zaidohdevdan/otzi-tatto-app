@@ -24,6 +24,7 @@ expo-env.d.ts
 
 # Environment & Secrets
 .env
+.env.prod
 .env*.local
 
 # Logs & Cache

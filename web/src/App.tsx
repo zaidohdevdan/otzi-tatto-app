@@ -17,6 +17,7 @@ import {
 } from '@/lib/demoSamples';
 import {
   DEFAULT_DEMO_PLAN,
+  createBillingCheckout,
   deleteAccount,
   extractTattooWithAI,
   fetchMe,
@@ -120,23 +121,85 @@ export function App() {
   const reqSeqRef = useRef(0);
   const activeStencilUrlRef = useRef<string | null>(null);
 
-  // Hydrate authenticated HttpOnly cookie session + plan status on boot.
+  // Hydrate authenticated HttpOnly cookie session + plan status on boot,
+  // and reconcile returns from Mercado Pago Checkout Pro (?payment=success|pending|failure).
   useEffect(() => {
     let mounted = true;
+    const url = new URL(window.location.href);
+    const paymentResult = url.searchParams.get('payment');
+    if (paymentResult) {
+      url.searchParams.delete('payment');
+      url.searchParams.delete('tier');
+      url.searchParams.delete('collection_id');
+      url.searchParams.delete('collection_status');
+      url.searchParams.delete('payment_id');
+      url.searchParams.delete('status');
+      url.searchParams.delete('external_reference');
+      url.searchParams.delete('payment_type');
+      url.searchParams.delete('merchant_order_id');
+      url.searchParams.delete('preference_id');
+      url.searchParams.delete('site_id');
+      url.searchParams.delete('processing_mode');
+      url.searchParams.delete('merchant_account_id');
+      window.history.replaceState(
+        {},
+        '',
+        `${url.pathname}${url.search}${url.hash}`
+      );
+    }
+
     void (async () => {
+      let activeUser: AuthUser | null = null;
+      let loadedPlan: PlanStatus | null = null;
       try {
         const me = await fetchMe();
         if (!mounted) return;
         if (me) {
+          activeUser = me.user;
+          loadedPlan = me.plan;
           setUser(me.user);
           setPlan(me.plan);
-          return;
         }
       } catch {
         // Fallback cleanly to guest Demo plan.
       }
-      const guestPlan = await fetchPlan();
-      if (mounted) setPlan(guestPlan);
+      if (!loadedPlan) {
+        const guestPlan = await fetchPlan();
+        if (!mounted) return;
+        setPlan(guestPlan);
+      }
+
+      if (!mounted || !paymentResult) return;
+      if (paymentResult === 'success') {
+        if (activeUser) {
+          try {
+            const synced = await syncBilling();
+            if (!mounted) return;
+            setPlan(synced);
+            if (synced.tier !== 'demo') {
+              toast.success(
+                `Assinatura ${synced.entitlements.label} confirmada!`
+              );
+            } else {
+              toast.message(
+                'Pagamento aprovado! Se ainda aparecer Demo, toque em Verificar pagamento no SAC.'
+              );
+            }
+          } catch {
+            toast.message(
+              'Pagamento recebido! Confirme seu status em Verificar pagamento no SAC.'
+            );
+          }
+        }
+      } else if (paymentResult === 'pending') {
+        toast.message(
+          'Pagamento em análise/aguardando compensação do Pix. Assim que confirmar, seu plano será liberado.'
+        );
+      } else if (paymentResult === 'failure') {
+        toast.error(
+          'O pagamento não foi concluído. Você pode tentar novamente quando quiser.'
+        );
+      }
     })();
     return () => {
       mounted = false;
@@ -511,6 +574,13 @@ export function App() {
         if (pendingTier && pendingTier !== 'demo') {
           const requested = pendingTier;
           setPendingTier(null);
+          const effectiveBillingMode = res.plan.billingMode ?? plan.billingMode;
+          if (effectiveBillingMode === 'mercadopago') {
+            const checkout = await createBillingCheckout(requested);
+            toast.message('Redirecionando para o checkout do Mercado Pago…');
+            window.location.assign(checkout.checkoutUrl);
+            return;
+          }
           const nextPlan = await subscribePlan(requested);
           setPlan(nextPlan);
           setPaywallOpen(false);
@@ -538,7 +608,15 @@ export function App() {
         setAuthLoading(false);
       }
     },
-    [pendingTier, route, captured, stencil, params, runReprocess]
+    [
+      pendingTier,
+      plan.billingMode,
+      route,
+      captured,
+      stencil,
+      params,
+      runReprocess,
+    ]
   );
 
   const handleSelectTier = useCallback(
@@ -554,6 +632,12 @@ export function App() {
       }
       setSubscribing(true);
       try {
+        if (tier !== 'demo' && plan.billingMode === 'mercadopago') {
+          const checkout = await createBillingCheckout(tier);
+          toast.message('Redirecionando para o checkout do Mercado Pago…');
+          window.location.assign(checkout.checkoutUrl);
+          return;
+        }
         const nextPlan = await subscribePlan(tier);
         setPlan(nextPlan);
         setPaywallOpen(false);
@@ -571,7 +655,16 @@ export function App() {
         setSubscribing(false);
       }
     },
-    [user, openAuth, route, captured, stencil, params, runReprocess]
+    [
+      user,
+      plan.billingMode,
+      openAuth,
+      route,
+      captured,
+      stencil,
+      params,
+      runReprocess,
+    ]
   );
 
   const handleSyncBilling = useCallback(async () => {

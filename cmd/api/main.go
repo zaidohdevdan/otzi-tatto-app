@@ -165,7 +165,7 @@ func main() {
 		log.Printf("[SERVER] Modelos Gemini : image=%s pro_image=%s vision=%s", imageModel, proImageModel, visionModel)
 		log.Printf("[SERVER] Chaves IA      : gemini=%v qwen=%v", hasGeminiKey, hasQwenKey)
 		log.Printf("[SERVER] Storage        : %s (jwt_secret_set=%v)", storageInfo, len(jwtSecret) > 0)
-		log.Printf("[SERVER] Billing Mode   : %s (webhook_secret_set=%v)", billingSvc.Mode(), billingSvc.HasWebhookSecret())
+		log.Printf("[SERVER] Billing Mode   : %s (ready=%v webhook_secret_set=%v)", billingSvc.Mode(), billingSvc.IsProductionReady(), billingSvc.HasWebhookSecret())
 		log.Printf("[SERVER] CORS           : %s", corsInfo)
 		log.Printf("[SERVER] Trusted Proxies: %s", proxiesInfo)
 		log.Printf("[SERVER] Job Store      : ttl=%s max_jobs=%d", jobTTL, jobCap)
@@ -205,8 +205,8 @@ func validateProductionConfig(envName string, jwtSecret []byte, databaseURL, all
 	if strings.Contains(strings.ToLower(databaseURL), "sslmode=disable") {
 		return fmt.Errorf("DATABASE_URL cannot use sslmode=disable in production")
 	}
-	if billingSvc == nil || !billingSvc.IsLive() || !billingSvc.HasWebhookSecret() {
-		return fmt.Errorf("OTZI_BILLING_MODE=revenuecat and OTZI_REVENUECAT_WEBHOOK_AUTH are required in production")
+	if billingSvc == nil || !billingSvc.IsLive() || !billingSvc.IsProductionReady() {
+		return fmt.Errorf("live billing must be configured in production (mercadopago: OTZI_MP_ACCESS_TOKEN + OTZI_MP_WEBHOOK_SECRET, or revenuecat: OTZI_REVENUECAT_WEBHOOK_AUTH)")
 	}
 	return nil
 }

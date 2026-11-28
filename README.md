@@ -37,8 +37,10 @@ Conversor profissional de decalque (stencil) para tatuadores, composto por uma A
 | `DELETE` | `/api/v1/auth/me` | Exclusão permanente da conta e dados (LGPD) |
 | `GET` | `/api/v1/plan` | Retorna plano e cotas atuais (visitante ou autenticado) |
 | `POST` | `/api/v1/plan/subscribe` | Ativação/alteração de assinatura no modo `mock` |
-| `POST` | `/api/v1/billing/sync` | Sincronização de assinatura com o provedor |
-| `POST` | `/api/v1/webhooks/revenuecat` | Webhook idempotente de eventos de assinatura |
+| `POST` | `/api/v1/billing/checkout` | Gera link Checkout Pro (Pix + Cartão) no Mercado Pago |
+| `POST` | `/api/v1/billing/sync` | Sincronização de assinatura com o provedor ativo |
+| `POST` | `/api/v1/webhooks/mercadopago` | Webhook com assinatura HMAC-SHA256 do Mercado Pago |
+| `POST` | `/api/v1/webhooks/revenuecat` | Webhook idempotente de eventos RevenueCat (Mobile) |
 | `POST` | `/api/v1/stencil` | Upload (máx. 10 MB) e geração inicial do decalque |
 | `POST` | `/api/v1/stencil/{jobId}/reprocess` | Reprocessamento com novos parâmetros sem reupload |
 | `POST` | `/api/v1/stencil/{jobId}/extract-ai` | Extração de tatuagem na pele com IA |
@@ -114,6 +116,28 @@ npx expo start
 
 ---
 
+## Deploy em Produção (VPS + Docker Compose + Caddy)
+
+A stack de produção definida em [docker-compose.prod.yml](file:///home/zaidoh/dsw/otzi-tatto-app/docker-compose.prod.yml) sobe **PostgreSQL 16 com TLS**, **API Go (`OTZI_ENV=production`)** e **Caddy 2** servindo `web/dist` + proxy reverso `/api/*` e `/health` sob o mesmo domínio HTTPS com certificado automático:
+
+1. Aponte o registro DNS (`A`/`AAAA`) do seu domínio para o IP público da VPS e libere as portas `80/tcp`, `443/tcp` e `443/udp`.
+2. Crie e configure o `.env.prod` no servidor (gere `OTZI_JWT_SECRET` com `openssl rand -hex 32`):
+   ```bash
+   cp .env.prod.example .env.prod
+   chmod 600 .env.prod
+   ```
+3. Suba a stack de produção:
+   ```bash
+   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+   ```
+4. Verifique a saúde e os logs:
+   ```bash
+   docker compose -f docker-compose.prod.yml ps
+   curl -fsS https://SEU_DOMINIO/health
+   ```
+
+---
+
 ## Principais Variáveis de Ambiente
 
 | Variável | Descrição | Padrão / Exemplo |
@@ -130,9 +154,13 @@ npx expo start
 | `OTZI_GEMINI_VISION_MODEL` | Modelo Vision de fallback Gemini | `gemini-3.5-flash-lite` |
 | `OTZI_GEMINI_PRO_IMAGE_MODEL` | Modelo de imagem IA HD Pro | `gemini-3-pro-image-preview` |
 | `OTZI_DASHSCOPE_API_KEY` | Chave Alibaba DashScope / Qwen (opcional) | — |
-| `OTZI_BILLING_MODE` | `mock` (dev) ou `revenuecat` (produção) | `mock` |
-| `OTZI_REVENUECAT_WEBHOOK_AUTH` | Token Bearer esperado no webhook RevenueCat | — |
-| `OTZI_REVENUECAT_API_KEY` | Chave API v1 do RevenueCat para `/api/v1/billing/sync` | — |
+| `OTZI_BILLING_MODE` | `mock` (dev), `mercadopago` (web) ou `revenuecat` | `mock` |
+| `OTZI_PUBLIC_URL` | URL pública HTTPS usada como retorno/webhook no checkout | — |
+| `OTZI_MP_ACCESS_TOKEN` | Access Token da aplicação Mercado Pago | — |
+| `OTZI_MP_WEBHOOK_SECRET` | Assinatura secreta de Webhooks do Mercado Pago | — |
+| `OTZI_MP_SANDBOX` | Usa `sandbox_init_point` para testes (`true`/`false`) | `false` |
+| `OTZI_REVENUECAT_WEBHOOK_AUTH` | Token Bearer esperado no webhook RevenueCat (opcional) | — |
+| `OTZI_REVENUECAT_API_KEY` | Chave API v1 do RevenueCat para sync (opcional) | — |
 | `VITE_API_URL` | URL base da API no build do `web/` (vazio = mesmo domínio) | `""` |
 | `VITE_SUPPORT_WHATSAPP_URL` | Link HTTPS de atendimento exibido no `SacDrawer` | — |
 

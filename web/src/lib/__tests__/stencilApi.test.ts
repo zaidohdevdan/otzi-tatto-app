@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createBillingCheckout,
   extractTattooWithAI,
   fetchMe,
   generateStencil,
@@ -218,5 +219,37 @@ describe('web stencilApi (HttpOnly cookies + CSRF)', () => {
     const forced = await fetchMe({ force: true });
     expect(forced).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates Mercado Pago Checkout Pro session with credentials and CSRF header', async () => {
+    document.cookie = 'otzi_csrf=csrf_mp_888; Path=/';
+
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        provider: 'mercadopago',
+        checkout_url:
+          'https://www.mercadopago.com.br/checkout/v1/redirect?pref_id=pref_1',
+        preference_id: 'pref_1',
+        tier: 'pro',
+        amount_brl: 59.9,
+        sandbox: false,
+      }),
+    } as unknown as Response);
+    globalThis.fetch = fetchMock;
+
+    const sess = await createBillingCheckout('pro');
+    expect(sess.provider).toBe('mercadopago');
+    expect(sess.tier).toBe('pro');
+    expect(sess.checkoutUrl).toContain('mercadopago.com.br');
+    expect(fetchMock.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'include',
+        headers: expect.objectContaining({
+          'X-CSRF-Token': 'csrf_mp_888',
+        }),
+      })
+    );
   });
 });
