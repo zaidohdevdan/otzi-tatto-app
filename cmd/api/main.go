@@ -49,12 +49,14 @@ func main() {
 	)
 
 	if databaseURL != "" {
+		log.Printf("[SERVER] Conectando ao PostgreSQL...")
 		bootCtx, bootCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		sqlDB, err = db.Open(bootCtx, databaseURL)
 		if err != nil {
 			bootCancel()
 			log.Fatalf("[SERVER] failed to connect postgres: %v", err)
 		}
+		log.Printf("[SERVER] Executando migrations...")
 		if err := db.Migrate(bootCtx, sqlDB); err != nil {
 			bootCancel()
 			_ = sqlDB.Close()
@@ -80,6 +82,7 @@ func main() {
 		if planDataPath == "" {
 			planDataPath = "data/plans.json"
 		}
+		log.Printf("[SERVER] Usando storage em arquivo local: users=%s plans=%s", authDataPath, planDataPath)
 		authSvc, err = auth.NewService(authDataPath, jwtSecret)
 		if err != nil {
 			log.Fatalf("[SERVER] failed to init auth service: %v", err)
@@ -100,6 +103,9 @@ func main() {
 	if err := validateProductionConfig(envName, jwtSecret, databaseURL, allowedOrigins, billingSvc); err != nil {
 		log.Fatalf("[SERVER] production security check failed: %v", err)
 	}
+	if strings.EqualFold(strings.TrimSpace(envName), "production") {
+		log.Printf("[SERVER] Validação de segurança de produção: OK")
+	}
 	handler := httpapi.NewServerWithDeps(httpapi.ServerConfig{
 		Jobs:        jobs,
 		Extractor:   extractor,
@@ -116,9 +122,26 @@ func main() {
 		providerName = extractor.ProviderName()
 		modeLabel = "hybrid (ai_provider=" + providerName + ")"
 	}
-	visionModel := os.Getenv("OTZI_GEMINI_VISION_MODEL")
+	imageModel := strings.TrimSpace(os.Getenv("OTZI_GEMINI_IMAGE_MODEL"))
+	if imageModel == "" {
+		imageModel = "(default)"
+	}
+	proImageModel := strings.TrimSpace(os.Getenv("OTZI_GEMINI_PRO_IMAGE_MODEL"))
+	if proImageModel == "" {
+		proImageModel = "(default)"
+	}
+	visionModel := strings.TrimSpace(os.Getenv("OTZI_GEMINI_VISION_MODEL"))
 	if visionModel == "" {
 		visionModel = "(default)"
+	}
+	corsInfo := allowedOrigins
+	if corsInfo == "" {
+		corsInfo = "*(dev)"
+	}
+	trustedProxies := strings.TrimSpace(os.Getenv("OTZI_TRUSTED_PROXIES"))
+	proxiesInfo := "none"
+	if trustedProxies != "" {
+		proxiesInfo = trustedProxies
 	}
 	hasGeminiKey := os.Getenv("OTZI_GEMINI_API_KEY") != "" || os.Getenv("GEMINI_API_KEY") != ""
 	hasQwenKey := os.Getenv("OTZI_DASHSCOPE_API_KEY") != "" || os.Getenv("DASHSCOPE_API_KEY") != ""
@@ -135,12 +158,16 @@ func main() {
 	go func() {
 		log.Printf("[SERVER] =====================================================")
 		log.Printf("[SERVER] Ötzi Tattoo Stencil API iniciando")
+		log.Printf("[SERVER] Ambiente       : %s", envName)
 		log.Printf("[SERVER] Porta          : :%s", port)
 		log.Printf("[SERVER] Modo           : %s", modeLabel)
-		log.Printf("[SERVER] Provedor IA    : %s (gemini_model=%s)", providerName, visionModel)
+		log.Printf("[SERVER] Provedor IA    : %s", providerName)
+		log.Printf("[SERVER] Modelos Gemini : image=%s pro_image=%s vision=%s", imageModel, proImageModel, visionModel)
 		log.Printf("[SERVER] Chaves IA      : gemini=%v qwen=%v", hasGeminiKey, hasQwenKey)
 		log.Printf("[SERVER] Storage        : %s (jwt_secret_set=%v)", storageInfo, len(jwtSecret) > 0)
 		log.Printf("[SERVER] Billing Mode   : %s (webhook_secret_set=%v)", billingSvc.Mode(), billingSvc.HasWebhookSecret())
+		log.Printf("[SERVER] CORS           : %s", corsInfo)
+		log.Printf("[SERVER] Trusted Proxies: %s", proxiesInfo)
 		log.Printf("[SERVER] Job Store      : ttl=%s max_jobs=%d", jobTTL, jobCap)
 		log.Printf("[SERVER] Debug Isolate  : %v", os.Getenv("OTZI_DEBUG_ISOLATE") == "1")
 		log.Printf("[SERVER] =====================================================")

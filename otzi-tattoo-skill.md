@@ -58,7 +58,7 @@ Estúdio digital de preparação de decalques (stencil) para tatuadores em forma
 ---
 
 ## 6. Planos SaaS, Auth e Segurança (`internal/plan`, `internal/auth`, `internal/http`)
-
+Nota: `esses planos podem ser revistos a qualquer momento`
 - **Catálogo oficial (`internal/plan/plan.go`):**
   - `demo` (`Grátis`): marca d'água, PNG bloqueado para export, **2 créditos de IA (lifetime)**.
   - `plus` (`R$ 29,90/mês`): sem marca d'água, export liberado, **60 créditos de IA/mês (máx. 8/dia)**.

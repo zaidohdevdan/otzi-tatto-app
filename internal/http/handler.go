@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -48,22 +49,49 @@ func reqIDFromContext(ctx context.Context) uint64 {
 
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
-	bytes  int
+	status      int
+	bytes       int
+	wroteHeader bool
 }
 
 func (sr *statusRecorder) WriteHeader(code int) {
 	sr.status = code
+	sr.wroteHeader = true
 	sr.ResponseWriter.WriteHeader(code)
 }
 
 func (sr *statusRecorder) Write(p []byte) (int, error) {
-	if sr.status == 0 {
+	if !sr.wroteHeader {
 		sr.status = http.StatusOK
+		sr.wroteHeader = true
 	}
 	n, err := sr.ResponseWriter.Write(p)
 	sr.bytes += n
 	return n, err
+}
+
+func authKind(r *http.Request) string {
+	if r == nil {
+		return "anon"
+	}
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+		return "bearer"
+	}
+	if _, ok := readSessionCookie(r); ok {
+		return "cookie"
+	}
+	return "anon"
+}
+
+func responseLogLevel(status int) string {
+	switch {
+	case status >= 500:
+		return "ERROR"
+	case status >= 400:
+		return "WARN"
+	default:
+		return "INFO"
+	}
 }
 
 // ServerConfig configures dependencies and optional database readiness checks.
@@ -277,8 +305,17 @@ func (s *Server) withCSRFProtection(next http.Handler) http.Handler {
 				if _, hasCookie := readSessionCookie(r); hasCookie {
 					csrfCookie, err := r.Cookie(csrfCookieName)
 					headerTok := strings.TrimSpace(r.Header.Get(csrfHeaderName))
-					if err != nil || csrfCookie.Value == "" || headerTok == "" ||
-						subtle.ConstantTimeCompare([]byte(headerTok), []byte(csrfCookie.Value)) != 1 {
+					reason := ""
+					switch {
+					case err != nil || csrfCookie.Value == "":
+						reason = "missing_cookie"
+					case headerTok == "":
+						reason = "missing_header"
+					case subtle.ConstantTimeCompare([]byte(headerTok), []byte(csrfCookie.Value)) != 1:
+						reason = "token_mismatch"
+					}
+					if reason != "" {
+						log.Printf("[REQ #%04d] [CSRF] blocked %s %s reason=%s", reqIDFromContext(r.Context()), r.Method, path, reason)
 						http.Error(w, "Token CSRF ausente ou inválido.", http.StatusForbidden)
 						return
 					}
@@ -363,6 +400,7 @@ func (s *Server) handleAuthRegister(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		log.Printf("[REQ #%04d] [AUTH] register invalid JSON: %v", reqID, err)
 		http.Error(w, "JSON inválido para cadastro.", http.StatusBadRequest)
 		return
 	}
@@ -403,6 +441,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		log.Printf("[REQ #%04d] [AUTH] login invalid JSON: %v", reqID, err)
 		http.Error(w, "JSON inválido para login.", http.StatusBadRequest)
 		return
 	}
@@ -451,6 +490,7 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	reqID := reqIDFromContext(r.Context())
 	subjectKey, user, authErr := s.resolveIdentity(r)
 	if authErr != nil || user == nil {
+		log.Printf("[REQ #%04d] [AUTH] logout unauthorized", reqID)
 		clearAuthCookies(w, r)
 		http.Error(w, "Sessão expirada ou inválida.", http.StatusUnauthorized)
 		return
@@ -471,6 +511,7 @@ func (s *Server) handleAuthDelete(w http.ResponseWriter, r *http.Request) {
 	reqID := reqIDFromContext(r.Context())
 	subjectKey, user, authErr := s.resolveIdentity(r)
 	if authErr != nil || user == nil {
+		log.Printf("[REQ #%04d] [AUTH] delete unauthorized", reqID)
 		http.Error(w, "Sessão expirada ou inválida. Faça login novamente.", http.StatusUnauthorized)
 		return
 	}
@@ -490,6 +531,7 @@ func (s *Server) handleGetPlan(w http.ResponseWriter, r *http.Request) {
 	reqID := reqIDFromContext(r.Context())
 	subjectKey, _, authErr := s.resolveIdentity(r)
 	if authErr != nil {
+		log.Printf("[REQ #%04d] [PLAN] get unauthorized err=%v", reqID, authErr)
 		http.Error(w, "Sessão expirada ou inválida. Faça login novamente.", http.StatusUnauthorized)
 		return
 	}
@@ -502,6 +544,7 @@ func (s *Server) handleSubscribePlan(w http.ResponseWriter, r *http.Request) {
 	reqID := reqIDFromContext(r.Context())
 	subjectKey, user, authErr := s.resolveIdentity(r)
 	if authErr != nil {
+		log.Printf("[REQ #%04d] [PLAN] subscribe unauthorized err=%v", reqID, authErr)
 		http.Error(w, "Sessão expirada ou inválida. Faça login novamente.", http.StatusUnauthorized)
 		return
 	}
@@ -509,11 +552,13 @@ func (s *Server) handleSubscribePlan(w http.ResponseWriter, r *http.Request) {
 		Tier string `json:"tier"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		log.Printf("[REQ #%04d] [PLAN] subscribe invalid JSON subject=%s err=%v", reqID, subjectKey, err)
 		http.Error(w, "JSON inválido para assinatura de plano.", http.StatusBadRequest)
 		return
 	}
 	tier, ok := plan.ParseTier(body.Tier)
 	if !ok {
+		log.Printf("[REQ #%04d] [PLAN] subscribe invalid tier=%q subject=%s", reqID, body.Tier, subjectKey)
 		http.Error(w, "Plano inválido. Escolha demo, plus ou pro.", http.StatusBadRequest)
 		return
 	}
@@ -529,6 +574,7 @@ func (s *Server) handleSubscribePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	st, ok := s.plans.SetTier(subjectKey, tier)
 	if !ok {
+		log.Printf("[REQ #%04d] [PLAN] subscribe unavailable tier=%s subject=%s", reqID, tier, subjectKey)
 		http.Error(w, "Plano indisponível.", http.StatusBadRequest)
 		return
 	}
@@ -540,11 +586,13 @@ func (s *Server) handleSubscribePlan(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleBillingSync(w http.ResponseWriter, r *http.Request) {
 	reqID := reqIDFromContext(r.Context())
 	if !s.stdLimiter.Allow(r) {
+		log.Printf("[REQ #%04d] [BILLING] sync rate-limited", reqID)
 		http.Error(w, "Muitas requisições. Aguarde um instante e tente novamente.", http.StatusTooManyRequests)
 		return
 	}
 	subjectKey, user, authErr := s.resolveIdentity(r)
 	if authErr != nil || user == nil {
+		log.Printf("[REQ #%04d] [BILLING] sync unauthorized err=%v", reqID, authErr)
 		http.Error(w, "Faça login para sincronizar suas assinaturas.", http.StatusUnauthorized)
 		return
 	}
@@ -583,9 +631,11 @@ func (s *Server) handleRevenueCatWebhook(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
+			log.Printf("[REQ #%04d] [WEBHOOK] revenuecat payload too large", reqID)
 			http.Error(w, "Payload de webhook excede 64 KB.", http.StatusRequestEntityTooLarge)
 			return
 		}
+		log.Printf("[REQ #%04d] [WEBHOOK] revenuecat read body error=%v", reqID, err)
 		http.Error(w, "Falha ao ler payload de webhook.", http.StatusBadRequest)
 		return
 	}
@@ -614,14 +664,29 @@ func (s *Server) withRequestLogging(next http.Handler) http.Handler {
 		id := s.reqSeq.Add(1)
 		ctx := context.WithValue(r.Context(), reqIDKey{}, id)
 		started := time.Now()
+		clientIP := extractClientIP(r, s.stdLimiter.trustedProxies)
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		if r.Method != http.MethodOptions {
-			log.Printf("[REQ #%04d] >>> %s %s (from=%s)", id, r.Method, r.URL.Path, r.RemoteAddr)
+			if origin != "" {
+				log.Printf("[REQ #%04d] >>> %s %s ip=%s auth=%s origin=%q", id, r.Method, r.URL.Path, clientIP, authKind(r), origin)
+			} else {
+				log.Printf("[REQ #%04d] >>> %s %s ip=%s auth=%s", id, r.Method, r.URL.Path, clientIP, authKind(r))
+			}
 		}
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		defer func() {
+			if recErr := recover(); recErr != nil {
+				log.Printf("[REQ #%04d] [PANIC] %s %s panic=%v\n%s", id, r.Method, r.URL.Path, recErr, debug.Stack())
+				if !rec.wroteHeader {
+					http.Error(rec, "Erro interno inesperado no servidor.", http.StatusInternalServerError)
+				}
+			}
+			if r.Method != http.MethodOptions {
+				log.Printf("[REQ #%04d] <<< [%s] %s %s -> %d (%d bytes, %dms)",
+					id, responseLogLevel(rec.status), r.Method, r.URL.Path, rec.status, rec.bytes, time.Since(started).Milliseconds())
+			}
+		}()
 		next.ServeHTTP(rec, r.WithContext(ctx))
-		if r.Method != http.MethodOptions {
-			log.Printf("[REQ #%04d] <<< %s %s -> %d (%d bytes, %dms)", id, r.Method, r.URL.Path, rec.status, rec.bytes, time.Since(started).Milliseconds())
-		}
 	})
 }
 
@@ -744,6 +809,7 @@ func (s *Server) handleCreateStencil(w http.ResponseWriter, r *http.Request) {
 
 	subjectKey, _, authErr := s.resolveIdentity(r)
 	if authErr != nil {
+		log.Printf("[REQ #%04d] [UPLOAD] unauthorized err=%v", reqID, authErr)
 		http.Error(w, "Sessão expirada ou inválida. Faça login novamente.", http.StatusUnauthorized)
 		return
 	}
@@ -778,8 +844,8 @@ func (s *Server) handleCreateStencil(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jobID := s.jobs.SaveForOwner(subjectKey, prep)
-	log.Printf("[REQ #%04d] [STENCIL] saved job=%s tier=%s source=%s algo=%s dims=%dx%d ink=%.1f%% ms=%d",
-		reqID, jobID, planStatus.Tier, res.SourceKind, res.Algorithm, res.WidthPx, res.HeightPx, res.InkCoveragePct, res.ProcessingMs)
+	log.Printf("[REQ #%04d] [STENCIL] saved job=%s subject=%s tier=%s hd=%v source=%s algo=%s dims=%dx%d ink=%.1f%% ms=%d",
+		reqID, jobID, subjectKey, planStatus.Tier, params.HDMode, res.SourceKind, res.Algorithm, res.WidthPx, res.HeightPx, res.InkCoveragePct, res.ProcessingMs)
 	writeStencilResponse(w, jobID, res, planStatus)
 }
 
@@ -837,13 +903,14 @@ func (s *Server) handleReprocessStencil(w http.ResponseWriter, r *http.Request) 
 
 	subjectKey, _, authErr := s.resolveIdentity(r)
 	if authErr != nil {
+		log.Printf("[REQ #%04d] [REPROCESS] unauthorized job=%s err=%v", reqID, jobID, authErr)
 		http.Error(w, "Sessão expirada ou inválida. Faça login novamente.", http.StatusUnauthorized)
 		return
 	}
 
 	prep, ok := s.jobs.GetForOwner(jobID, subjectKey, anonOwnerKey(r))
 	if !ok {
-		log.Printf("[REQ #%04d] [REPROCESS] job expired/not found job=%s", reqID, jobID)
+		log.Printf("[REQ #%04d] [REPROCESS] job expired/not found job=%s subject=%s", reqID, jobID, subjectKey)
 		http.Error(w, "Sessão de decalque expirada. Envie a foto novamente.", http.StatusNotFound)
 		return
 	}
@@ -1331,13 +1398,18 @@ func (s *Server) withSecurityAndCORS(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 		} else {
 			reqOrigin := r.Header.Get("Origin")
+			matchedOrigin := false
 			for _, allowed := range s.allowedOrigins {
 				if reqOrigin == allowed {
 					w.Header().Set("Access-Control-Allow-Origin", reqOrigin)
 					w.Header().Set("Access-Control-Allow-Credentials", "true")
 					w.Header().Set("Vary", "Origin")
+					matchedOrigin = true
 					break
 				}
+			}
+			if reqOrigin != "" && !matchedOrigin {
+				log.Printf("[REQ #%04d] [CORS] origin not allowed origin=%q", reqIDFromContext(r.Context()), reqOrigin)
 			}
 		}
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")

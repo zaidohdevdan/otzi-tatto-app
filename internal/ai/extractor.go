@@ -557,6 +557,8 @@ func (c *Client) extractOpenAI(ctx context.Context, pngBytes []byte, opts Extrac
 	}
 
 	endpoint := c.cfg.OpenAIBaseURL + "/v1/images/edits"
+	log.Printf("[AI:openai] calling model=%s task=%s hd=%v payload_bytes=%d", c.cfg.OpenAIModel, opts.Task, opts.HD, body.Len())
+	callStart := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
 	if err != nil {
 		return nil, "openai", fmt.Errorf("%w: URL inválida", ErrUpstreamFailed)
@@ -566,6 +568,7 @@ func (c *Client) extractOpenAI(ctx context.Context, pngBytes []byte, opts Extrac
 
 	resp, err := c.client.Do(req)
 	if err != nil {
+		log.Printf("[AI:openai] model=%s -> network err (%dms): %v", c.cfg.OpenAIModel, time.Since(callStart).Milliseconds(), err)
 		if ctx.Err() != nil {
 			return nil, "openai", ctx.Err()
 		}
@@ -574,11 +577,14 @@ func (c *Client) extractOpenAI(ctx context.Context, pngBytes []byte, opts Extrac
 	defer resp.Body.Close()
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamResponseBytes))
+	elapsedMs := time.Since(callStart).Milliseconds()
 	if err != nil {
+		log.Printf("[AI:openai] model=%s -> HTTP %d read err (%dms): %v", c.cfg.OpenAIModel, resp.StatusCode, elapsedMs, err)
 		return nil, "openai", fmt.Errorf("%w: erro ao ler resposta da OpenAI", ErrUpstreamFailed)
 	}
 
 	if err := mapUpstreamHTTPStatus("openai", resp.StatusCode, respBytes); err != nil {
+		log.Printf("[AI:openai] model=%s -> HTTP %d (%dms) err=%v", c.cfg.OpenAIModel, resp.StatusCode, elapsedMs, err)
 		return nil, "openai", err
 	}
 	c.recordOpenAIStyleUsage("openai", c.cfg.OpenAIModel, respBytes)
@@ -592,6 +598,7 @@ func (c *Client) extractOpenAI(ctx context.Context, pngBytes []byte, opts Extrac
 		return nil, "openai", fmt.Errorf("%w: resposta JSON inválida da OpenAI", ErrUpstreamFailed)
 	}
 	if len(parsed.Data) == 0 || strings.TrimSpace(parsed.Data[0].B64JSON) == "" {
+		log.Printf("[AI:openai] model=%s -> HTTP %d (%dms) no image in response", c.cfg.OpenAIModel, resp.StatusCode, elapsedMs)
 		return nil, "openai", ErrInvalidAIImage
 	}
 
@@ -599,6 +606,8 @@ func (c *Client) extractOpenAI(ctx context.Context, pngBytes []byte, opts Extrac
 	if err != nil {
 		return nil, "openai", err
 	}
+	ib := img.Bounds()
+	log.Printf("[AI:openai] ok model=%s dims=%dx%d (%dms)", c.cfg.OpenAIModel, ib.Dx(), ib.Dy(), elapsedMs)
 	return img, "openai", nil
 }
 
@@ -632,6 +641,8 @@ func (c *Client) extractOpenRouter(ctx context.Context, pngBytes []byte, opts Ex
 	}
 
 	endpoint := c.cfg.OpenRouterBaseURL + "/chat/completions"
+	log.Printf("[AI:openrouter] calling model=%s task=%s hd=%v payload_bytes=%d", c.cfg.OpenRouterModel, opts.Task, opts.HD, len(rawBody))
+	callStart := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
 	if err != nil {
 		return nil, "openrouter", fmt.Errorf("%w: URL inválida", ErrUpstreamFailed)
@@ -642,6 +653,7 @@ func (c *Client) extractOpenRouter(ctx context.Context, pngBytes []byte, opts Ex
 
 	resp, err := c.client.Do(req)
 	if err != nil {
+		log.Printf("[AI:openrouter] model=%s -> network err (%dms): %v", c.cfg.OpenRouterModel, time.Since(callStart).Milliseconds(), err)
 		if ctx.Err() != nil {
 			return nil, "openrouter", ctx.Err()
 		}
@@ -650,11 +662,14 @@ func (c *Client) extractOpenRouter(ctx context.Context, pngBytes []byte, opts Ex
 	defer resp.Body.Close()
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamResponseBytes))
+	elapsedMs := time.Since(callStart).Milliseconds()
 	if err != nil {
+		log.Printf("[AI:openrouter] model=%s -> HTTP %d read err (%dms): %v", c.cfg.OpenRouterModel, resp.StatusCode, elapsedMs, err)
 		return nil, "openrouter", fmt.Errorf("%w: erro ao ler resposta OpenRouter", ErrUpstreamFailed)
 	}
 
 	if err := mapUpstreamHTTPStatus("openrouter", resp.StatusCode, respBytes); err != nil {
+		log.Printf("[AI:openrouter] model=%s -> HTTP %d (%dms) err=%v", c.cfg.OpenRouterModel, resp.StatusCode, elapsedMs, err)
 		return nil, "openrouter", err
 	}
 	c.recordOpenAIStyleUsage("openrouter", c.cfg.OpenRouterModel, respBytes)
@@ -686,6 +701,8 @@ func (c *Client) extractOpenRouter(ctx context.Context, pngBytes []byte, opts Ex
 				if err != nil {
 					return nil, "openrouter", err
 				}
+				ib := img.Bounds()
+				log.Printf("[AI:openrouter] ok model=%s dims=%dx%d (%dms)", c.cfg.OpenRouterModel, ib.Dx(), ib.Dy(), elapsedMs)
 				return img, "openrouter", nil
 			}
 		}
@@ -706,6 +723,8 @@ func (c *Client) extractOpenRouter(ctx context.Context, pngBytes []byte, opts Ex
 						if err != nil {
 							return nil, "openrouter", err
 						}
+						ib := img.Bounds()
+						log.Printf("[AI:openrouter] ok model=%s dims=%dx%d (%dms)", c.cfg.OpenRouterModel, ib.Dx(), ib.Dy(), elapsedMs)
 						return img, "openrouter", nil
 					}
 				}
@@ -713,6 +732,7 @@ func (c *Client) extractOpenRouter(ctx context.Context, pngBytes []byte, opts Ex
 		}
 	}
 
+	log.Printf("[AI:openrouter] model=%s -> HTTP %d (%dms) no image in response", c.cfg.OpenRouterModel, resp.StatusCode, elapsedMs)
 	return nil, "openrouter", ErrInvalidAIImage
 }
 
@@ -771,6 +791,8 @@ func (c *Client) extractGemini(ctx context.Context, pngBytes []byte, opts Extrac
 	}
 
 	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", c.cfg.GeminiBaseURL, url.PathEscape(modelName))
+	log.Printf("[AI:gemini] calling model=%s task=%s hd=%v payload_bytes=%d", modelName, opts.Task, opts.HD, len(rawBody))
+	callStart := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
 	if err != nil {
 		return nil, "gemini", fmt.Errorf("%w: URL inválida", ErrUpstreamFailed)
@@ -780,6 +802,7 @@ func (c *Client) extractGemini(ctx context.Context, pngBytes []byte, opts Extrac
 
 	resp, err := c.client.Do(req)
 	if err != nil {
+		log.Printf("[AI:gemini] model=%s -> network err (%dms): %v", modelName, time.Since(callStart).Milliseconds(), err)
 		if ctx.Err() != nil {
 			return nil, "gemini", ctx.Err()
 		}
@@ -788,11 +811,14 @@ func (c *Client) extractGemini(ctx context.Context, pngBytes []byte, opts Extrac
 	defer resp.Body.Close()
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamResponseBytes))
+	elapsedMs := time.Since(callStart).Milliseconds()
 	if err != nil {
+		log.Printf("[AI:gemini] model=%s -> HTTP %d read err (%dms): %v", modelName, resp.StatusCode, elapsedMs, err)
 		return nil, "gemini", fmt.Errorf("%w: erro ao ler resposta do Gemini", ErrUpstreamFailed)
 	}
 
 	if err := mapUpstreamHTTPStatus("gemini", resp.StatusCode, respBytes); err != nil {
+		log.Printf("[AI:gemini] model=%s -> HTTP %d (%dms) err=%v", modelName, resp.StatusCode, elapsedMs, err)
 		return nil, "gemini", err
 	}
 	c.recordGeminiUsage("gemini", modelName, respBytes)
@@ -822,11 +848,14 @@ func (c *Client) extractGemini(ctx context.Context, pngBytes []byte, opts Extrac
 				if err != nil {
 					return nil, "gemini", err
 				}
+				ib := img.Bounds()
+				log.Printf("[AI:gemini] ok model=%s dims=%dx%d (%dms)", modelName, ib.Dx(), ib.Dy(), elapsedMs)
 				return img, "gemini", nil
 			}
 		}
 	}
 
+	log.Printf("[AI:gemini] model=%s -> HTTP %d (%dms) no image in response", modelName, resp.StatusCode, elapsedMs)
 	return nil, "gemini", ErrInvalidAIImage
 }
 

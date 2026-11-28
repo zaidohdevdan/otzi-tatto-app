@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -1456,5 +1457,56 @@ func TestWebCookieAuthAndCSRFProtection(t *testing.T) {
 	srv.ServeHTTP(meAfterRec, meAfter)
 	if meAfterRec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 reusing revoked session cookie, got %d", meAfterRec.Code)
+	}
+}
+
+func TestRequestAndSecurityLogging(t *testing.T) {
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() {
+		log.SetOutput(origOut)
+	})
+
+	jobs := store.NewJobStore(time.Minute, 10)
+	authSvc, _ := auth.NewService("", []byte("test-secret-0123456789012345678901"))
+	planStore := plan.NewStore()
+	srv := NewServerWithConfig(jobs, nil, authSvc, planStore)
+
+	// 1. Health request logs structured start/finish with IP, auth kind, and INFO level.
+	healthReq := httptest.NewRequest(http.MethodGet, "/health", nil)
+	healthReq.RemoteAddr = "203.0.113.55:4321"
+	healthRec := httptest.NewRecorder()
+	srv.ServeHTTP(healthRec, healthReq)
+	if healthRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /health, got %d", healthRec.Code)
+	}
+
+	// 2. Cookie mutation missing CSRF header logs [CSRF] blocked reason=missing_header without leaking token values.
+	secretCookieVal := "super-secret-csrf-token-value-1234"
+	csrfReq := httptest.NewRequest(http.MethodPost, "/api/v1/plan/subscribe", strings.NewReader(`{"tier":"plus"}`))
+	csrfReq.Header.Set("Content-Type", "application/json")
+	csrfReq.AddCookie(&http.Cookie{Name: sessionCookiePlain, Value: "secret-jwt-cookie-value"})
+	csrfReq.AddCookie(&http.Cookie{Name: csrfCookieName, Value: secretCookieVal})
+	csrfRec := httptest.NewRecorder()
+	srv.ServeHTTP(csrfRec, csrfReq)
+	if csrfRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on missing CSRF header, got %d", csrfRec.Code)
+	}
+
+	logs := logBuf.String()
+	for _, expected := range []string{
+		"[REQ #",
+		"ip=203.0.113.55 auth=anon",
+		"<<< [INFO] GET /health -> 200",
+		"[CSRF] blocked POST /api/v1/plan/subscribe reason=missing_header",
+		"<<< [WARN] POST /api/v1/plan/subscribe -> 403",
+	} {
+		if !strings.Contains(logs, expected) {
+			t.Fatalf("expected log output to contain %q\nfull logs:\n%s", expected, logs)
+		}
+	}
+	if strings.Contains(logs, secretCookieVal) || strings.Contains(logs, "secret-jwt-cookie-value") {
+		t.Fatalf("sensitive cookie or CSRF token leaked into logs:\n%s", logs)
 	}
 }

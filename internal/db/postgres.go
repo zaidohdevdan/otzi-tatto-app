@@ -41,6 +41,7 @@ func Open(ctx context.Context, databaseURL string) (*sql.DB, error) {
 		err = sqlDB.PingContext(pingCtx)
 		cancel()
 		if err == nil {
+			log.Printf("[DB] Conectado ao PostgreSQL na tentativa %d/%d (max_open=20 max_idle=5)", attempt, maxAttempts)
 			return sqlDB, nil
 		}
 		lastErr = err
@@ -120,6 +121,7 @@ func Migrate(ctx context.Context, sqlDB *sql.DB) error {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
 
+	var applied, skipped int
 	for _, m := range migrations {
 		var already bool
 		err := sqlDB.QueryRowContext(
@@ -131,6 +133,7 @@ func Migrate(ctx context.Context, sqlDB *sql.DB) error {
 			return fmt.Errorf("check migration %s: %w", m.name, err)
 		}
 		if already {
+			skipped++
 			continue
 		}
 
@@ -149,7 +152,9 @@ func Migrate(ctx context.Context, sqlDB *sql.DB) error {
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("commit migration %s: %w", m.name, err)
 		}
+		applied++
 		log.Printf("[DB] Migration aplicada: %s", m.name)
 	}
+	log.Printf("[DB] Migrations verificadas: total=%d aplicadas=%d existentes=%d", len(migrations), applied, skipped)
 	return nil
 }
