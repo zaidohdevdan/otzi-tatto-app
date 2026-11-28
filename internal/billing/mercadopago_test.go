@@ -111,6 +111,28 @@ func TestCreateMercadoPagoCheckout(t *testing.T) {
 	if sess.AmountBRL != defaultProPriceBRL || sess.Tier != plan.TierPro {
 		t.Fatalf("unexpected checkout session: %+v", sess)
 	}
+
+	// Local http://127.0.0.1 return URLs must omit notification_url and auto_return so MP Sandbox does not reject them.
+	capturedBody = nil
+	localSvc := NewService(Config{
+		Mode:          ModeMercadoPago,
+		MPAccessToken: "TEST-mp-access-token",
+		MPAPIBaseURL:  mpSrv.URL,
+		PublicBaseURL: "http://127.0.0.1:5173",
+	}, nil)
+	if _, err := localSvc.CreateMercadoPagoCheckout(context.Background(), CheckoutRequest{
+		UserID: "usr_local_1",
+		Email:  "tacomacabrofit@gmail.com",
+		Tier:   plan.TierPlus,
+	}); err != nil {
+		t.Fatalf("local Sandbox checkout failed: %v", err)
+	}
+	if _, hasNotify := capturedBody["notification_url"]; hasNotify {
+		t.Fatalf("expected notification_url omitted for http://127.0.0.1, got %v", capturedBody["notification_url"])
+	}
+	if _, hasAutoReturn := capturedBody["auto_return"]; hasAutoReturn {
+		t.Fatalf("expected auto_return omitted for http://127.0.0.1, got %v", capturedBody["auto_return"])
+	}
 }
 
 func TestHandleMercadoPagoWebhookLifecycleAndSync(t *testing.T) {

@@ -148,8 +148,8 @@ func (s *Service) CreateMercadoPagoCheckout(ctx context.Context, req CheckoutReq
 			payload["auto_return"] = "approved"
 		}
 	}
-	if notifyBase := firstNonEmpty(s.publicBaseURL, returnBase); strings.HasPrefix(strings.ToLower(notifyBase), "https://") ||
-		strings.Contains(notifyBase, "127.0.0.1") || strings.Contains(notifyBase, "localhost") {
+	if notifyBase := firstNonEmpty(s.publicBaseURL, returnBase); strings.HasPrefix(strings.ToLower(notifyBase), "https://") &&
+		!strings.Contains(notifyBase, "127.0.0.1") && !strings.Contains(notifyBase, "localhost") {
 		payload["notification_url"] = strings.TrimRight(notifyBase, "/") + "/api/v1/webhooks/mercadopago"
 	}
 

@@ -198,6 +198,11 @@ func (s *Service) HasWebhookSecret() bool {
 	return s.webhookAuth != ""
 }
 
+// HasMercadoPagoAccessToken reports whether a Mercado Pago Access Token is configured.
+func (s *Service) HasMercadoPagoAccessToken() bool {
+	return s.mpAccessToken != ""
+}
+
 // HasMercadoPagoConfig reports whether Mercado Pago Access Token and Webhook Secret are both configured.
 func (s *Service) HasMercadoPagoConfig() bool {
 	return s.mpAccessToken != "" && s.mpWebhookSecret != ""

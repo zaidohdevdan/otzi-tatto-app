@@ -650,7 +650,7 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Faça login ou crie uma conta para assinar um plano.", http.StatusUnauthorized)
 		return
 	}
-	if s.billing.Mode() != billing.ModeMercadoPago || !s.billing.HasMercadoPagoConfig() {
+	if s.billing.Mode() != billing.ModeMercadoPago || !s.billing.HasMercadoPagoAccessToken() {
 		log.Printf("[REQ #%04d] [BILLING] mp checkout unavailable mode=%s", reqID, s.billing.Mode())
 		http.Error(w, "Checkout do Mercado Pago não configurado no servidor.", http.StatusServiceUnavailable)
 		return
