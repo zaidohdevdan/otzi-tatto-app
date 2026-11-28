@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	requestTimeout        = 8 * time.Second
+	requestTimeout        = 25 * time.Second
 	aiExtractTimeout      = 75 * time.Second
 	maxMultipart          = stencil.MaxImageBytes + (1 << 20) // 10 MB image + form overhead
 	maxReprocessBodyBytes = 512 * 1024                        // 512 KB JSON (supports multi-stroke eraser paths)
