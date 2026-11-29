@@ -271,6 +271,7 @@ function parseAlgorithmHeader(raw: string | null): StencilAlgorithm {
     raw === 'color_realism' ||
     raw === 'stipple' ||
     raw === 'studio_line' ||
+    raw === 'shading_map' ||
     raw === 'blackwork' ||
     raw === 'dotwork'
   ) {
@@ -352,6 +353,7 @@ async function parseStencilResponse(
   const hdExtracted = response.headers.get('X-Stencil-HD') === 'true';
   const aiProvider =
     response.headers.get('X-Stencil-AI-Provider')?.trim() || undefined;
+  const aiFallback = response.headers.get('X-Stencil-AI-Fallback') === 'true';
   const tier = parsePlanTier(response.headers.get('X-Stencil-Tier'));
   const lockedHeader = response.headers.get('X-Stencil-Locked');
   const locked = lockedHeader !== null ? lockedHeader === 'true' : undefined;
@@ -382,6 +384,7 @@ async function parseStencilResponse(
     ...(bgRemoved ? { bgRemoved: true } : {}),
     ...(hdExtracted ? { hdExtracted: true } : {}),
     ...(aiProvider ? { aiProvider } : {}),
+    ...(aiFallback ? { aiFallback: true } : {}),
     ...(tier ? { tier } : {}),
     ...(locked !== undefined ? { locked } : {}),
   };

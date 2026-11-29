@@ -10,6 +10,7 @@ const (
 	AlgorithmColorRealism Algorithm = "color_realism"
 	AlgorithmStipple      Algorithm = "stipple"
 	AlgorithmStudioLine   Algorithm = "studio_line"
+	AlgorithmShadingMap   Algorithm = "shading_map"
 	AlgorithmBlackwork    Algorithm = "blackwork"
 	AlgorithmDotwork      Algorithm = "dotwork"
 )
@@ -22,6 +23,7 @@ const (
 	ModeColorRealism Mode = "color_realism"
 	ModeStipple      Mode = "stipple"
 	ModeStudioLine   Mode = "studio_line"
+	ModeShadingMap   Mode = "shading_map"
 	ModeBlackwork    Mode = "blackwork"
 	ModeDotwork      Mode = "dotwork"
 )

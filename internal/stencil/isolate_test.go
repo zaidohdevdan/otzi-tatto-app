@@ -786,3 +786,83 @@ func TestIsolateTattooWithGuidanceIgnoresUndersizedPolygonCutAndPreservesTattoo(
 		t.Fatalf("expected real tattoo ink outside undersized polygon to remain preserved, got %+v", rightWing)
 	}
 }
+
+func TestIsolateTattooWithGuidancePreservesLitSoftGrayInkOnWarmSkinAndDropsOuterClutter(t *testing.T) {
+	const w, h = 420, 580
+	rgb := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			// Bright warm orange sunlit skin gradient (brightest near top-left face/snout area).
+			sunlight := 1.0 - 0.25*float64(y)/float64(h)
+			r := 238.0 * sunlight
+			g := 162.0 * sunlight
+			b := 96.0 * sunlight
+
+			// Unrelated dark object far outside right edge of tattoo.
+			if x >= 365 && y >= 180 && y <= 340 {
+				r, g, b = 22.0, 22.0, 26.0
+			}
+
+			// Soft black-and-grey muzzle shading & whiskers near upper-left inside TattooPolygon,
+			// closer to left border (x=42..170, y=90..260).
+			dx := float64(x - 108)
+			dy := float64(y - 175)
+			if math.Hypot(dx/58.0, dy/75.0) <= 1.0 {
+				// Soft gray desaturated tattoo ink on bright warm skin.
+				r, g, b = 152.0, 126.0, 108.0
+			}
+			// Main bold dark outline on center-right so primary mass anchors securely.
+			if math.Abs(float64(x)-220.0) <= 65 && math.Abs(float64(y)-300.0) <= 110 {
+				if math.Abs(float64(x)-220.0) >= 48 || math.Abs(float64(y)-300.0) >= 92 {
+					r, g, b = 24.0, 24.0, 26.0
+				}
+			}
+
+			rgb.SetNRGBA(x, y, color.NRGBA{R: clampUint8(r), G: clampUint8(g), B: clampUint8(b), A: 255})
+		}
+	}
+
+	guidance := &SemanticGuidance{
+		TattooBox: &NormalizedBox{YMin: 0.12, XMin: 0.08, YMax: 0.80, XMax: 0.78},
+		TattooPolygon: []NormalizedPoint{
+			{Y: 0.12, X: 0.08},
+			{Y: 0.12, X: 0.74},
+			{Y: 0.80, X: 0.74},
+			{Y: 0.80, X: 0.08},
+		},
+		ExcludeBoxes: []NormalizedBox{
+			{YMin: 0.28, XMin: 0.84, YMax: 0.62, XMax: 0.99},
+		},
+	}
+
+	isolated := IsolateTattooWithGuidance(rgb, guidance)
+	if isolated == nil {
+		t.Fatal("expected non-nil isolated tattoo image")
+	}
+	ib := isolated.Bounds()
+
+	// Soft gray ink muzzle region inside protected polygon (x~108 in 420 -> ~0.26 of original, inside ROI)
+	// must NOT be erased to pure white.
+	foundSoftGray := false
+	for y := (ib.Dy() * 14) / 100; y <= (ib.Dy()*34)/100; y += 3 {
+		for x := (ib.Dx() * 10) / 100; x <= (ib.Dx()*35)/100; x += 3 {
+			c := isolated.NRGBAAt(x, y)
+			if c.R < 235 && c.G < 235 && c.B < 235 {
+				foundSoftGray = true
+				break
+			}
+		}
+		if foundSoftGray {
+			break
+		}
+	}
+	if !foundSoftGray {
+		t.Fatal("expected soft desaturated gray ink inside sunlit TattooPolygon to be preserved")
+	}
+
+	// Bare corner outside tattoo must remain #FFFFFF.
+	corner := isolated.NRGBAAt(ib.Dx()-4, 4)
+	if corner.R < 245 || corner.G < 245 || corner.B < 245 {
+		t.Fatalf("expected outer corner cleared to #FFFFFF, got %+v", corner)
+	}
+}

@@ -443,6 +443,13 @@ func (s *Server) handleAIOperation(w http.ResponseWriter, r *http.Request, force
 	if provider != "" {
 		w.Header().Set("X-Stencil-AI-Provider", provider)
 	}
+	configuredProvider := ""
+	if s.extractor != nil {
+		configuredProvider = s.extractor.ProviderName()
+	}
+	if provider != "" && configuredProvider != "" && provider != configuredProvider {
+		w.Header().Set("X-Stencil-AI-Fallback", "true")
+	}
 	writeStencilResponse(w, aiJobID, res, planStatus)
 }
 

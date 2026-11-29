@@ -60,6 +60,7 @@ func TestStudioModesDistinctAndFaithful(t *testing.T) {
 		{ModeBlackwork, AlgorithmBlackwork},
 		{ModeStipple, AlgorithmStipple},
 		{ModeStudioLine, AlgorithmStudioLine},
+		{ModeShadingMap, AlgorithmShadingMap},
 		{ModeDotwork, AlgorithmDotwork},
 	}
 
@@ -170,5 +171,23 @@ func TestStudioModesDistinctAndFaithful(t *testing.T) {
 		if c.R < 250 || c.G < 250 || c.B < 250 {
 			t.Fatalf("%s expected erased center pixel to be pure white, got %+v", m, c)
 		}
+	}
+
+	// Verify ShadingMap draws primary lines + additional shading iso-contours distinct from StudioLine.
+	if coverages[ModeShadingMap] <= coverages[ModeStudioLine] {
+		t.Fatalf("expected shading_map coverage (%.2f%%) > studio_line (%.2f%%) due to shadow contour guides",
+			coverages[ModeShadingMap], coverages[ModeStudioLine])
+	}
+	resShadingLow, err := RenderFromPrepared(prep, Params{PrinterWidthMM: 80, Mode: ModeShadingMap, Threshold: -30})
+	if err != nil {
+		t.Fatalf("shading_map -30 failed: %v", err)
+	}
+	resShadingHigh, err := RenderFromPrepared(prep, Params{PrinterWidthMM: 80, Mode: ModeShadingMap, Threshold: 30})
+	if err != nil {
+		t.Fatalf("shading_map +30 failed: %v", err)
+	}
+	if resShadingLow.InkCoveragePct > resShadingHigh.InkCoveragePct {
+		t.Fatalf("expected shading_map ink coverage monotonic with threshold (-30=%.2f%% <= +30=%.2f%%)",
+			resShadingLow.InkCoveragePct, resShadingHigh.InkCoveragePct)
 	}
 }

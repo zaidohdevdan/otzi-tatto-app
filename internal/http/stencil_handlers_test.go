@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -559,7 +560,7 @@ func TestStudioSixRefinementModesHTTP(t *testing.T) {
 	}
 	jobID := rec.Header().Get("X-Stencil-Job-Id")
 
-	for _, mode := range []string{"bw_realism", "color_realism", "stipple", "blackwork", "dotwork", "studio_line"} {
+	for _, mode := range []string{"bw_realism", "color_realism", "stipple", "blackwork", "dotwork", "studio_line", "shading_map"} {
 		repReq := httptest.NewRequest(
 			http.MethodPost,
 			"/api/v1/stencil/"+jobID+"/reprocess",
@@ -877,5 +878,52 @@ func TestGlobalAIDailyCircuitBreaker(t *testing.T) {
 	srvCap.ServeHTTP(rec2, r2)
 	if rec2.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected second AI extract 503 due to global daily cap, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+}
+
+type fallbackMockExtractor struct {
+	img image.Image
+}
+
+func (f *fallbackMockExtractor) ProviderName() string { return "gemini" }
+
+func (f *fallbackMockExtractor) ExtractTattoo(_ context.Context, _ image.Image) (image.Image, string, error) {
+	return f.img, "gemini_vision", nil
+}
+
+func TestExtractAIFallbackHeaderWhenProviderDiffersFromConfigured(t *testing.T) {
+	extracted := image.NewNRGBA(image.Rect(0, 0, 200, 200))
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 200; x++ {
+			c := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+			if x == 100 || y == 100 {
+				c = color.NRGBA{R: 15, G: 15, B: 15, A: 255}
+			}
+			extracted.SetNRGBA(x, y, c)
+		}
+	}
+	srv := NewServerWithExtractor(store.NewJobStore(5*time.Minute, 10), &fallbackMockExtractor{img: extracted})
+	tok := mustRegisterAndSubscribe(t, srv, "fallback-hdr@otzi.test", "pro")
+
+	upBody, ct := createMultipartBody(t, "image", "arm.png", createPhotoSamplePNG(t, 280, 280), nil)
+	upReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", upBody)
+	upReq.Header.Set("Content-Type", ct)
+	upReq.Header.Set("Authorization", "Bearer "+tok)
+	upRec := httptest.NewRecorder()
+	srv.ServeHTTP(upRec, upReq)
+	jobID := upRec.Header().Get("X-Stencil-Job-Id")
+
+	aiReq := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobID+"/extract-ai", nil)
+	aiReq.Header.Set("Authorization", "Bearer "+tok)
+	aiRec := httptest.NewRecorder()
+	srv.ServeHTTP(aiRec, aiReq)
+	if aiRec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", aiRec.Code, aiRec.Body.String())
+	}
+	if got := aiRec.Header().Get("X-Stencil-AI-Provider"); got != "gemini_vision" {
+		t.Fatalf("expected X-Stencil-AI-Provider=gemini_vision, got %q", got)
+	}
+	if got := aiRec.Header().Get("X-Stencil-AI-Fallback"); got != "true" {
+		t.Fatalf("expected X-Stencil-AI-Fallback=true, got %q", got)
 	}
 }

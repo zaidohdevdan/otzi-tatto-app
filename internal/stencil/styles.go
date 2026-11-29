@@ -21,6 +21,8 @@ func renderStudioMode(cur *PreparedImage, params Params) (*Result, error) {
 		return renderStipple(cur, params)
 	case ModeDotwork:
 		return renderDotwork(cur, params)
+	case ModeShadingMap:
+		return renderShadingMap(cur, params)
 	default:
 		return renderStudioLine(cur, params)
 	}
@@ -248,6 +250,18 @@ func extractColorAwareLineSrc(cur *PreparedImage, bgMask []bool) *GrayBuffer {
 			continue
 		}
 		mixed[i] = clampUint8(0.68*float64(valBuf.Data[i]) + 0.32*float64(lumBuf.Data[i]))
+	}
+	// Normalize uneven photo lighting (bright nose highlight vs. deep limb shadow) before ridge extraction.
+	if cur.Kind == SourcePhoto {
+		wideSigma := max(18.0, float64(w)/24.0)
+		wideBg := gaussianBlurSeparable(mixed, w, h, wideSigma)
+		for i := 0; i < n; i++ {
+			if len(bgMask) == n && bgMask[i] {
+				continue
+			}
+			norm := clampFloat(235.0*float64(mixed[i])/max(75.0, wideBg[i]), 0.0, 255.0)
+			mixed[i] = clampUint8(0.55*norm + 0.45*float64(mixed[i]))
+		}
 	}
 	// Light local high-pass valley boost sharpens subtle leaf veins, beard lines, and iris details
 	// inside midtone color fills without darkening flat color regions.
@@ -606,12 +620,134 @@ func renderStipple(cur *PreparedImage, params Params) (*Result, error) {
 	return finalizeBinaryStudioResult(out, cur, params, AlgorithmStipple)
 }
 
+// extractSmallDarkAnchors preserves small intense black landmarks (pupils, nostrils,
+// fine stripe tips) that HollowSolidMasses would otherwise hollow out, without filling blocks.
+func extractSmallDarkAnchors(lineSrc *GrayBuffer, bgMask []bool, thresholdOffset int) []uint8 {
+	w, h := lineSrc.Width, lineSrc.Height
+	n := w * h
+	out := make([]uint8, n)
+	if w < 4 || h < 4 || len(lineSrc.Data) != n {
+		return out
+	}
+
+	darkCut := clampUint8(42.0 + float64(thresholdOffset)*0.55)
+	maxArea := max(36, min(220, n/2200))
+	vis := make([]bool, n)
+	queue := make([]int, 0, maxArea+16)
+	dx4 := [4]int{-1, 1, 0, 0}
+	dy4 := [4]int{0, 0, -1, 1}
+	hasBg := len(bgMask) == n
+
+	for y := 1; y < h-1; y++ {
+		for x := 1; x < w-1; x++ {
+			start := y*w + x
+			if vis[start] || (hasBg && bgMask[start]) || lineSrc.Data[start] > darkCut {
+				continue
+			}
+			vis[start] = true
+			queue = append(queue[:0], start)
+			touchBorder := false
+			for head := 0; head < len(queue); head++ {
+				cur := queue[head]
+				cx, cy := cur%w, cur/w
+				if cx == 0 || cx == w-1 || cy == 0 || cy == h-1 {
+					touchBorder = true
+				}
+				for d := 0; d < 4; d++ {
+					nx, ny := cx+dx4[d], cy+dy4[d]
+					if nx < 0 || nx >= w || ny < 0 || ny >= h {
+						continue
+					}
+					nIdx := ny*w + nx
+					if vis[nIdx] || (hasBg && bgMask[nIdx]) || lineSrc.Data[nIdx] > darkCut {
+						continue
+					}
+					vis[nIdx] = true
+					queue = append(queue, nIdx)
+				}
+			}
+			if touchBorder || len(queue) < 4 || len(queue) > maxArea {
+				continue
+			}
+			for _, idx := range queue {
+				out[idx] = 1
+			}
+		}
+	}
+	return out
+}
+
+func extractIsoContour(buf *GrayBuffer, bgMask []bool, cutoff uint8, minRegionPx int) []uint8 {
+	w, h := buf.Width, buf.Height
+	n := w * h
+	boundary := make([]uint8, n)
+	if w < 4 || h < 4 || len(buf.Data) != n {
+		return boundary
+	}
+	hasBg := len(bgMask) == n
+	region := make([]bool, n)
+	for i := 0; i < n; i++ {
+		if (!hasBg || !bgMask[i]) && buf.Data[i] <= cutoff {
+			region[i] = true
+		}
+	}
+
+	vis := make([]bool, n)
+	queue := make([]int, 0, minRegionPx+32)
+	dx4 := [4]int{-1, 1, 0, 0}
+	dy4 := [4]int{0, 0, -1, 1}
+	for i := 0; i < n; i++ {
+		if !region[i] || vis[i] {
+			continue
+		}
+		vis[i] = true
+		queue = append(queue[:0], i)
+		for head := 0; head < len(queue); head++ {
+			cur := queue[head]
+			cx, cy := cur%w, cur/w
+			for d := 0; d < 4; d++ {
+				nx, ny := cx+dx4[d], cy+dy4[d]
+				if nx >= 0 && nx < w && ny >= 0 && ny < h {
+					nIdx := ny*w + nx
+					if region[nIdx] && !vis[nIdx] {
+						vis[nIdx] = true
+						queue = append(queue, nIdx)
+					}
+				}
+			}
+		}
+		if len(queue) < minRegionPx {
+			for _, idx := range queue {
+				region[idx] = false
+			}
+		}
+	}
+
+	for y := 1; y < h-1; y++ {
+		row := y * w
+		for x := 1; x < w-1; x++ {
+			idx := row + x
+			if !region[idx] {
+				continue
+			}
+			for d := 0; d < 4; d++ {
+				nIdx := (y+dy4[d])*w + (x + dx4[d])
+				if !region[nIdx] && (!hasBg || !bgMask[nIdx]) {
+					boundary[idx] = 1
+					break
+				}
+			}
+		}
+	}
+	return boundary
+}
+
 func renderStudioLine(cur *PreparedImage, params Params) (*Result, error) {
 	w, h := cur.Width, cur.Height
 	bgMask := buildStudioBgMask(cur, params)
 	lineSrc := extractColorAwareLineSrc(cur, bgMask)
 
-	lines := ExtractFlowLines(lineSrc, params.Threshold+8)
+	lines := ExtractMultiscaleFlowLines(lineSrc, params.Threshold+8)
 	HollowSolidMasses(lines, w, h, 4)
 	CleanExternalBgMask(lines, bgMask)
 	minSegLen := 3
@@ -630,9 +766,76 @@ func renderStudioLine(cur *PreparedImage, params Params) (*Result, error) {
 	}
 	thickness := clampInt(baseThick+paperBoost+clampInt(params.StrokeWidth, 0, 2), 1, 4)
 	out := ThickenSkeleton(lines, w, h, thickness)
+	anchors := extractSmallDarkAnchors(lineSrc, bgMask, params.Threshold)
+	for i, a := range anchors {
+		if a != 0 && !bgMask[i] {
+			out[i] = 1
+		}
+	}
 	CleanExternalBgMask(out, bgMask)
 
 	return finalizeBinaryStudioResult(out, cur, params, AlgorithmStudioLine)
+}
+
+func renderShadingMap(cur *PreparedImage, params Params) (*Result, error) {
+	w, h := cur.Width, cur.Height
+	n := w * h
+	bgMask := buildStudioBgMask(cur, params)
+	lineSrc := extractColorAwareLineSrc(cur, bgMask)
+	tone := extractStudioTone(cur, bgMask)
+
+	lines := ExtractMultiscaleFlowLines(lineSrc, params.Threshold+5)
+	HollowSolidMasses(lines, w, h, 4)
+	CleanExternalBgMask(lines, bgMask)
+	CleanSmallComponents(lines, w, h, 3)
+
+	baseThick := 1
+	if w >= 480 {
+		baseThick = 2
+	}
+	paperBoost := 0
+	if params.Paper == PaperStencil {
+		paperBoost = 1
+	}
+	thickness := clampInt(baseThick+paperBoost+clampInt(params.StrokeWidth, 0, 2), 1, 3)
+	primary := ThickenSkeleton(lines, w, h, thickness)
+	anchors := extractSmallDarkAnchors(lineSrc, bgMask, params.Threshold)
+	for i, a := range anchors {
+		if a != 0 && !bgMask[i] {
+			primary[i] = 1
+		}
+	}
+
+	smoothTone := BilateralGray(tone, 3, 2.4, 26)
+	deepCut := clampUint8(88.0 + float64(params.Threshold)*0.75)
+	midCut := clampUint8(158.0 + float64(params.Threshold)*0.65)
+	minRegionPx := max(28, n/10000)
+
+	deepContour := extractIsoContour(smoothTone, bgMask, deepCut, minRegionPx)
+	midContour := extractIsoContour(smoothTone, bgMask, midCut, minRegionPx)
+	nearPrimary := ThickenSkeleton(primary, w, h, 3)
+
+	out := make([]uint8, n)
+	copy(out, primary)
+	for y := 0; y < h; y++ {
+		row := y * w
+		for x := 0; x < w; x++ {
+			idx := row + x
+			if bgMask[idx] || nearPrimary[idx] != 0 {
+				continue
+			}
+			if deepContour[idx] != 0 && (x+y)%6 < 4 {
+				out[idx] = 1
+				continue
+			}
+			if out[idx] == 0 && midContour[idx] != 0 && (x+y)%6 < 2 {
+				out[idx] = 1
+			}
+		}
+	}
+	CleanExternalBgMask(out, bgMask)
+
+	return finalizeBinaryStudioResult(out, cur, params, AlgorithmShadingMap)
 }
 
 func renderDotwork(cur *PreparedImage, params Params) (*Result, error) {

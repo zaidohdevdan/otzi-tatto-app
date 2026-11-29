@@ -166,10 +166,11 @@ describe('web stencilApi (HttpOnly cookies + CSRF)', () => {
         ok: true,
         headers: new Headers({
           'X-Stencil-Job-Id': 'job-web-bg',
-          'X-Stencil-Algorithm': 'studio_line',
+          'X-Stencil-Algorithm': 'shading_map',
           'X-Stencil-AI-Extracted': 'true',
           'X-Stencil-BG-Removed': 'true',
-          'X-Stencil-AI-Provider': 'gemini',
+          'X-Stencil-AI-Provider': 'gemini_vision',
+          'X-Stencil-AI-Fallback': 'true',
         }),
         blob: async () => pngBlob,
       } as unknown as Response);
@@ -181,11 +182,13 @@ describe('web stencilApi (HttpOnly cookies + CSRF)', () => {
     expect(gen.widthPx).toBe(576);
     expect(gen.heightPx).toBe(720);
     expect(gen.inkCoveragePct).toBe(14.5);
+    expect(gen.aiFallback).toBeUndefined();
 
     const ai = await extractTattooWithAI('job-web-1', SAMPLE_IMAGE, PARAMS);
     expect(ai.aiExtracted).toBe(true);
     expect(ai.hdExtracted).toBe(true);
     expect(ai.aiProvider).toBe('gemini');
+    expect(ai.aiFallback).toBeUndefined();
     expect(fetchMock.mock.calls[1][1]).toEqual(
       expect.objectContaining({
         credentials: 'include',
@@ -195,7 +198,10 @@ describe('web stencilApi (HttpOnly cookies + CSRF)', () => {
 
     const bg = await removeBackgroundWithAI('job-web-1', SAMPLE_IMAGE, PARAMS);
     expect(bg.jobId).toBe('job-web-bg');
+    expect(bg.algorithm).toBe('shading_map');
     expect(bg.bgRemoved).toBe(true);
+    expect(bg.aiProvider).toBe('gemini_vision');
+    expect(bg.aiFallback).toBe(true);
     expect(fetchMock.mock.calls[2][0]).toContain(
       '/api/v1/stencil/job-web-1/remove-bg'
     );

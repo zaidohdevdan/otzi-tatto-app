@@ -104,12 +104,15 @@ export async function cropAndRotateImageFile(
     oCtx.fillRect(0, 0, outW, outH);
     oCtx.drawImage(rotCanvas, sx, sy, sw, sh, 0, 0, outW, outH);
 
-    const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+    const outMime =
+      file.type === 'image/png' || Math.max(outW, outH) <= 1200
+        ? 'image/png'
+        : 'image/jpeg';
     const blob = await new Promise<Blob | null>((resolve) =>
       outCanvas.toBlob(
         resolve,
         outMime,
-        outMime === 'image/jpeg' ? 0.94 : undefined
+        outMime === 'image/jpeg' ? 0.96 : undefined
       )
     );
     if (!blob) {

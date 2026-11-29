@@ -217,4 +217,45 @@ describe('StencilStudio darkroom workbench', () => {
     expect(screen.getByText('Arraste para apagar')).toBeInTheDocument();
     expect(screen.getByTestId('demo-lock-strip')).toBeInTheDocument();
   });
+
+  it('selects Mapa Sombra style and renders fallback badge when generative AI falls back to local isolation', () => {
+    const onChangeParams = vi.fn();
+
+    render(
+      <StencilStudio
+        originalUrl="blob:http://127.0.0.1/original"
+        stencil={{
+          ...STENCIL,
+          aiExtracted: true,
+          aiProvider: 'gemini_vision',
+          aiFallback: true,
+        }}
+        params={PARAMS}
+        loading={false}
+        aiExtracting={false}
+        hasAiCache={true}
+        planTier="pro"
+        user={{ id: 'usr_1', name: 'Lucas', email: 'lucas@otzi.test' }}
+        error={null}
+        onChangeParams={onChangeParams}
+        onCommitThreshold={vi.fn()}
+        onExtractAI={vi.fn()}
+        onUseOriginal={vi.fn()}
+        onOpenPaywall={vi.fn()}
+        onOpenAuth={vi.fn()}
+        onOpenSac={vi.fn()}
+        onRetake={vi.fn()}
+      />
+    );
+
+    expect(
+      screen.getByText('Isolamento local (cota IA atingida)')
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Refino Mapa Sombra'));
+    expect(onChangeParams).toHaveBeenCalledWith({
+      ...PARAMS,
+      mode: 'shading_map',
+    });
+  });
 });

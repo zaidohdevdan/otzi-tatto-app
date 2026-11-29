@@ -50,6 +50,7 @@ export type StencilMode =
   | 'color_realism'
   | 'stipple'
   | 'studio_line'
+  | 'shading_map'
   | 'blackwork'
   | 'dotwork';
 
@@ -116,6 +117,7 @@ export interface StencilResult {
   bgRemoved?: boolean;
   hdExtracted?: boolean;
   aiProvider?: string;
+  aiFallback?: boolean;
   tier?: PlanTier;
   locked?: boolean;
 }

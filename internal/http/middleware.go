@@ -268,7 +268,7 @@ func (s *Server) withSecurityAndCORS(next http.Handler) http.Handler {
 		}
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Otzi-Client-Id, X-CSRF-Token")
-		w.Header().Set("Access-Control-Expose-Headers", "X-Stencil-Job-Id, X-Stencil-Algorithm, X-Stencil-Source, X-Stencil-Ink-Pct, X-Stencil-Processing-Ms, X-Stencil-Width-Px, X-Stencil-Height-Px, X-Stencil-AI-Extracted, X-Stencil-BG-Removed, X-Stencil-AI-Provider, X-Stencil-AI-Cache, X-Stencil-Tier, X-Stencil-Locked, X-Stencil-HD, X-Stencil-AI-Remaining, X-Stencil-AI-Period-Remaining")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Stencil-Job-Id, X-Stencil-Algorithm, X-Stencil-Source, X-Stencil-Ink-Pct, X-Stencil-Processing-Ms, X-Stencil-Width-Px, X-Stencil-Height-Px, X-Stencil-AI-Extracted, X-Stencil-BG-Removed, X-Stencil-AI-Provider, X-Stencil-AI-Fallback, X-Stencil-AI-Cache, X-Stencil-Tier, X-Stencil-Locked, X-Stencil-HD, X-Stencil-AI-Remaining, X-Stencil-AI-Period-Remaining")
 
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

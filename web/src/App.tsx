@@ -335,6 +335,7 @@ export function App() {
         isAi: boolean;
         bgRemoved?: boolean;
         aiProvider?: string;
+        aiFallback?: boolean;
       }
     ) => {
       if (!captured) return;
@@ -348,6 +349,8 @@ export function App() {
       const targetBgRemoved =
         overrideTarget?.bgRemoved ?? Boolean(stencil.bgRemoved);
       const targetProvider = overrideTarget?.aiProvider ?? stencil.aiProvider;
+      const targetFallback =
+        overrideTarget?.aiFallback ?? Boolean(stencil.aiFallback);
       const seq = ++reqSeqRef.current;
       setProcessing(true);
       setAiExtracting(false);
@@ -370,6 +373,7 @@ export function App() {
           ...(targetIsAi && targetProvider
             ? { aiProvider: targetProvider }
             : {}),
+          ...(targetIsAi && targetFallback ? { aiFallback: true } : {}),
         });
       } catch (err: unknown) {
         if (seq !== reqSeqRef.current) return;
@@ -637,6 +641,7 @@ export function App() {
           isAi: true,
           bgRemoved: kind === 'remove_bg',
           aiProvider: stencil.aiProvider,
+          aiFallback: stencil.aiFallback,
         });
         return;
       }
@@ -659,10 +664,22 @@ export function App() {
         }
         if (kind === 'remove_bg') {
           setBgJobId(res.jobId);
-          toast.success('Fundo removido com IA.');
+          if (res.aiFallback) {
+            toast.warning(
+              'IA generativa no limite de cota — remoção semântica local aplicada.'
+            );
+          } else {
+            toast.success('Fundo removido com IA.');
+          }
         } else {
           setAiJobId(res.jobId);
-          toast.success('Arte isolada da pele com sucesso.');
+          if (res.aiFallback) {
+            toast.warning(
+              'IA generativa no limite de cota — isolamento semântico local aplicado.'
+            );
+          } else {
+            toast.success('Arte isolada da pele com sucesso.');
+          }
         }
         setParams(nextAiParams);
         setStencilSafe({

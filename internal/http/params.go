@@ -116,6 +116,8 @@ func parseMode(raw string) stencil.Mode {
 		return stencil.ModeStipple
 	case string(stencil.ModeStudioLine):
 		return stencil.ModeStudioLine
+	case string(stencil.ModeShadingMap):
+		return stencil.ModeShadingMap
 	case string(stencil.ModeBlackwork):
 		return stencil.ModeBlackwork
 	case string(stencil.ModeDotwork):

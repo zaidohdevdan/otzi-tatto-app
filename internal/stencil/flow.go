@@ -197,19 +197,29 @@ func sampleFloatBilinear(data []float32, w, h int, x, y float64) float64 {
 // 1. 1D DoG orthogonal to the tangent flow to detect dark ridges while ignoring solid fills.
 // 2. 1D Gaussian LIC smoothing along the tangent curve to connect coherent strokes and suppress skin noise.
 func BinarizeFDoG(src *GrayBuffer, flow *FlowField, thresholdOffset int) []uint8 {
+	return binarizeFDoGParams(src, flow, thresholdOffset, 1.0, 1.6, 0.985, 4, 6, 3.0)
+}
+
+func binarizeFDoGParams(
+	src *GrayBuffer,
+	flow *FlowField,
+	thresholdOffset int,
+	sigmaC, sigmaS, tau float64,
+	radiusN, licSteps int,
+	sigmaM float64,
+) []uint8 {
 	w, h := src.Width, src.Height
 	n := w * h
 	if w < 3 || h < 3 || len(src.Data) != n || flow == nil || len(flow.Tx) != n {
 		return make([]uint8, n)
 	}
+	const maxRadiusN = 8
+	const maxLicSteps = 10
+	radiusN = clampInt(radiusN, 1, maxRadiusN)
+	licSteps = clampInt(licSteps, 1, maxLicSteps)
 
-	const sigmaC = 1.0
-	const sigmaS = 1.6
-	const tau = 0.985
-	const radiusN = 4
-
-	var wc [2*radiusN + 1]float64
-	var ws [2*radiusN + 1]float64
+	var wc [2*maxRadiusN + 1]float64
+	var ws [2*maxRadiusN + 1]float64
 	sumC, sumS := 0.0, 0.0
 	for k := -radiusN; k <= radiusN; k++ {
 		vc := math.Exp(-float64(k*k) / (2.0 * sigmaC * sigmaC))
@@ -219,7 +229,7 @@ func BinarizeFDoG(src *GrayBuffer, flow *FlowField, thresholdOffset int) []uint8
 		sumC += vc
 		sumS += vs
 	}
-	for i := range wc {
+	for i := 0; i <= 2*radiusN; i++ {
 		wc[i] /= sumC
 		ws[i] /= sumS
 	}
@@ -250,10 +260,8 @@ func BinarizeFDoG(src *GrayBuffer, flow *FlowField, thresholdOffset int) []uint8
 	}
 
 	// Step 2: Gaussian line integral convolution (LIC) along the tangent flow.
-	const sigmaM = 3.0
-	const steps = 6
-	var wm [steps + 1]float64
-	for k := 0; k <= steps; k++ {
+	var wm [maxLicSteps + 1]float64
+	for k := 0; k <= licSteps; k++ {
 		wm[k] = math.Exp(-float64(k*k) / (2.0 * sigmaM * sigmaM))
 	}
 
@@ -279,7 +287,7 @@ func BinarizeFDoG(src *GrayBuffer, flow *FlowField, thresholdOffset int) []uint8
 					prevTx := dir * tx0
 					prevTy := dir * ty0
 
-					for k := 1; k <= steps; k++ {
+					for k := 1; k <= licSteps; k++ {
 						if prevTx == 0 && prevTy == 0 {
 							break
 						}
@@ -515,6 +523,40 @@ func ExtractFlowLines(src *GrayBuffer, thresholdOffset int) []uint8 {
 	CloseMicroGaps(bin, src.Width, src.Height)
 	ThinZhangSuen(bin, src.Width, src.Height)
 	return bin
+}
+
+// ExtractMultiscaleFlowLines combines a fine ridge FDoG pass (whiskers, fur, fine details)
+// with the baseline structural FDoG pass (petals, scroll contours, bold strokes) without
+// shifting bold-edge medial axes during thinning.
+func ExtractMultiscaleFlowLines(src *GrayBuffer, thresholdOffset int) []uint8 {
+	if src == nil || src.Width < 3 || src.Height < 3 {
+		if src == nil {
+			return nil
+		}
+		return make([]uint8, src.Width*src.Height)
+	}
+	w, h := src.Width, src.Height
+	n := w * h
+
+	flowStruct := ComputeFlowField(src, 2.0)
+	structural := BinarizeFDoG(src, flowStruct, thresholdOffset)
+	CloseMicroGaps(structural, w, h)
+	ThinZhangSuen(structural, w, h)
+
+	flowFine := ComputeFlowField(src, 1.3)
+	fine := binarizeFDoGParams(src, flowFine, thresholdOffset-4, 0.75, 1.35, 0.986, 3, 4, 2.2)
+	CloseMicroGaps(fine, w, h)
+	ThinZhangSuen(fine, w, h)
+
+	nearStruct := ThickenSkeleton(structural, w, h, 3)
+	out := make([]uint8, n)
+	copy(out, structural)
+	for i := 0; i < n; i++ {
+		if nearStruct[i] == 0 && fine[i] != 0 && flowFine.Coherence[i] >= 0.35 {
+			out[i] = 1
+		}
+	}
+	return out
 }
 
 // HollowSolidMasses removes interior ink pixels whose Chebyshev distance to the

@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CircleDot,
+  Compass,
   Contrast,
   Crop,
   Crown,
@@ -163,6 +165,23 @@ const STUDIO_STYLES: StudioStyleOption[] = [
     showsInkWarning: true,
     renderIcon: (active) => (
       <PenTool
+        className={clsx(
+          'h-4 w-4',
+          active ? 'text-orange-400' : 'text-stone-400'
+        )}
+      />
+    ),
+  },
+  {
+    id: 'shading_map',
+    label: 'Mapa Sombra',
+    headerTitle: 'MAPA DE SOMBRA',
+    subtitle: 'Guias de realismo',
+    sliderLabel: 'Nível de contornos',
+    supportsStroke: true,
+    showsInkWarning: true,
+    renderIcon: (active) => (
+      <Compass
         className={clsx(
           'h-4 w-4',
           active ? 'text-orange-400' : 'text-stone-400'
@@ -624,24 +643,47 @@ export function StencilStudio({
           {/* 1-Tap AI Actions: Compact bar */}
           <div className="border-b border-white/[0.06] px-3 py-1.5 min-[375px]:px-3.5">
             {stencil?.aiExtracted ? (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-orange-500/35 bg-orange-950/25 px-2.5 py-1.5">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-orange-200">
-                  <Sparkles className="h-3.5 w-3.5 text-orange-400" />
-                  <span>
-                    {stencil.bgRemoved
-                      ? stencil.hdExtracted
-                        ? 'Fundo removido (IA HD)'
-                        : 'Fundo removido (IA)'
-                      : stencil.hdExtracted
-                        ? 'Arte isolada em HD Pro'
-                        : 'Tatuagem isolada da pele'}
+              <div
+                className={clsx(
+                  'flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5',
+                  stencil.aiFallback
+                    ? 'border-amber-500/40 bg-amber-950/30'
+                    : 'border-orange-500/35 bg-orange-950/25'
+                )}
+              >
+                <div
+                  title={
+                    stencil.aiFallback
+                      ? 'A cota da IA generativa retornou 429 (limite atingido) e foi aplicado isolamento semântico local.'
+                      : undefined
+                  }
+                  className={clsx(
+                    'flex min-w-0 items-center gap-1.5 text-xs font-semibold',
+                    stencil.aiFallback ? 'text-amber-200' : 'text-orange-200'
+                  )}
+                >
+                  {stencil.aiFallback ? (
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-orange-400" />
+                  )}
+                  <span className="truncate">
+                    {stencil.aiFallback
+                      ? 'Isolamento local (cota IA atingida)'
+                      : stencil.bgRemoved
+                        ? stencil.hdExtracted
+                          ? 'Fundo removido (IA HD)'
+                          : 'Fundo removido (IA)'
+                        : stencil.hdExtracted
+                          ? 'Arte isolada em HD Pro'
+                          : 'Tatuagem isolada da pele'}
                   </span>
                 </div>
                 <button
                   type="button"
                   disabled={loading}
                   onClick={onUseOriginal}
-                  className="otzi-pressable rounded-lg border border-white/15 bg-black/40 px-2 py-0.5 text-[10.5px] font-semibold text-stone-200"
+                  className="otzi-pressable shrink-0 rounded-lg border border-white/15 bg-black/40 px-2 py-0.5 text-[10.5px] font-semibold text-stone-200"
                 >
                   Ver original
                 </button>
@@ -814,8 +856,8 @@ export function StencilStudio({
 
                 {isDemo ? (
                   <p className="text-center text-[10px] text-stone-500">
-                    6 estilos liberados para prévia com marca d&apos;água ·
-                    Assine para baixar o PNG limpo.
+                    {STUDIO_STYLES.length} estilos liberados para prévia com
+                    marca d&apos;água · Assine para baixar o PNG limpo.
                   </p>
                 ) : null}
               </div>

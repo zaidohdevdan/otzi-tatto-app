@@ -1458,14 +1458,16 @@ func isolateColorTattooFromSkin(work *image.NRGBA, guidance *SemanticGuidance) (
 	lum := make([]float64, n)
 	cr := make([]float64, n)
 	cg := make([]float64, n)
+	satBuf := make([]float64, n)
 	isWarmSkin := make([]bool, n)
 
 	polyMask, hasPoly := buildDilatedPolygonMask(guidance, w, h)
 
 	var semExclude []bool
+	var inPart []bool
 	if guidance != nil {
 		semExclude = make([]bool, n)
-		inPart := make([]bool, n)
+		inPart = make([]bool, n)
 		for _, p := range guidance.TattooParts {
 			r := normBoxToRect(p, w, h)
 			for y := r.Min.Y; y < r.Max.Y; y++ {
@@ -1539,6 +1541,7 @@ func isolateColorTattooFromSkin(work *image.NRGBA, guidance *SemanticGuidance) (
 			maxC := max(r, max(g, bl))
 			minC := min(r, min(g, bl))
 			sat := (maxC - minC) / (maxC + 1.0)
+			satBuf[idx] = sat
 			warm := r > g+8.0 && g > bl+4.0 && l > 75.0 && l < 238.0 && grad < 14.0 && (sat < 0.42 || (sat < 0.65 && l > 120.0 && grad < 9.5))
 			isWarmSkin[idx] = warm
 
@@ -1572,18 +1575,22 @@ func isolateColorTattooFromSkin(work *image.NRGBA, guidance *SemanticGuidance) (
 	skinCrs := make([]float64, len(skinSampleIdx))
 	skinCgs := make([]float64, len(skinSampleIdx))
 	skinLums := make([]float64, len(skinSampleIdx))
+	skinSats := make([]float64, len(skinSampleIdx))
 	for i, idx := range skinSampleIdx {
 		skinCrs[i] = cr[idx]
 		skinCgs[i] = cg[idx]
 		skinLums[i] = lum[idx]
+		skinSats[i] = satBuf[idx]
 	}
 
 	sort.Float64s(skinCrs)
 	sort.Float64s(skinCgs)
 	sort.Float64s(skinLums)
+	sort.Float64s(skinSats)
 	skinCr := skinCrs[len(skinCrs)/2]
 	skinCg := skinCgs[len(skinCgs)/2]
 	skinLum := skinLums[min(len(skinLums)-1, (65*len(skinLums))/100)]
+	skinSat := skinSats[len(skinSats)/2]
 
 	dSkins := make([]float64, len(skinSampleIdx))
 	for i, idx := range skinSampleIdx {
@@ -1591,6 +1598,33 @@ func isolateColorTattooFromSkin(work *image.NRGBA, guidance *SemanticGuidance) (
 	}
 	sort.Float64s(dSkins)
 	skinCStd := max(0.018, dSkins[min(len(dSkins)-1, (85*len(dSkins))/100)])
+
+	// Estimate smooth local skin illumination before computing ink evidence so sunlit
+	// areas (e.g. bright muzzle/whiskers) compare against local skin rather than dark limb edges.
+	preWl := make([]float32, n)
+	preW := make([]float32, n)
+	for i := 0; i < n; i++ {
+		if !isWarmSkin[i] || (semExclude != nil && semExclude[i]) {
+			continue
+		}
+		wt := float32(1.0)
+		if hasPoly && polyMask[i] {
+			wt = 0.35
+		}
+		preW[i] = wt
+		preWl[i] = wt * float32(lum[i])
+	}
+	sigmaL := max(24.0, float64(w)/16.0)
+	preNum := gaussianBlurFloat32(preWl, w, h, sigmaL)
+	preDen := gaussianBlurFloat32(preW, w, h, sigmaL)
+	localSkinLum := make([]float64, n)
+	for i := 0; i < n; i++ {
+		lEst := skinLum
+		if d := float64(preDen[i]); d > 0.02 {
+			lEst = float64(preNum[i]) / d
+		}
+		localSkinLum[i] = clampFloat(lEst, 90.0, 248.0)
+	}
 
 	g0 := gaussianBlurSeparable(rawLum.Data, w, h, 1.0)
 	g1 := gaussianBlurSeparable(rawLum.Data, w, h, 3.0)
@@ -1603,15 +1637,30 @@ func isolateColorTattooFromSkin(work *image.NRGBA, guidance *SemanticGuidance) (
 	for i := 0; i < n; i++ {
 		cd := math.Hypot(cr[i]-skinCr, cg[i]-skinCg)
 		cDist[i] = cd
-		if (semExclude != nil && semExclude[i]) || borderClutter[i] {
+		inProtectedPoly := (hasPoly && polyMask[i]) || (len(inPart) == n && inPart[i])
+		if (semExclude != nil && semExclude[i]) || (borderClutter[i] && !inProtectedPoly) {
 			continue
 		}
 		chromaEv := clampFloat((cd-1.35*skinCStd)/(1.5*skinCStd), 0.0, 2.0)
 		dog := max(0.0, 0.65*(g1[i]-g0[i])+0.35*(g2[i]-g0[i]))
 		dogEv := clampFloat((dog-6.0)/14.0, 0.0, 2.0)
-		darkEv := clampFloat((skinLum*0.48-lum[i])/35.0, 0.0, 2.0)
-		ev := max(chromaEv, max(dogEv, darkEv))
-		if ev > 0.65 {
+		relDrop := localSkinLum[i] - lum[i]
+		darkEv := max(
+			clampFloat((relDrop-28.0)/38.0, 0.0, 2.0),
+			clampFloat((skinLum*0.48-lum[i])/35.0, 0.0, 2.0),
+		)
+		grayInkEv := 0.0
+		if skinSat >= 0.16 && skinCr > skinCg+0.02 {
+			desat := clampFloat((skinSat*0.72-satBuf[i])/max(0.10, skinSat*0.45), 0.0, 1.6)
+			drop := clampFloat((relDrop-10.0)/28.0, 0.0, 1.4)
+			grayInkEv = clampFloat(desat*drop, 0.0, 2.0)
+		}
+		ev := max(max(chromaEv, grayInkEv), max(dogEv, darkEv))
+		evThresh := 0.65
+		if inProtectedPoly && (!isWarmSkin[i] || relDrop > 14.0) {
+			evThresh = 0.44
+		}
+		if ev > evThresh {
 			core[i] = true
 		}
 	}
@@ -1634,6 +1683,7 @@ func isolateColorTattooFromSkin(work *image.NRGBA, guidance *SemanticGuidance) (
 			queue = append(queue[:0], start)
 			touchBorder := false
 			centerCnt := 0
+			polyCnt := 0
 			for head := 0; head < len(queue); head++ {
 				cur := queue[head]
 				cx, cy := cur%w, cur/w
@@ -1642,6 +1692,9 @@ func isolateColorTattooFromSkin(work *image.NRGBA, guidance *SemanticGuidance) (
 				}
 				if cx >= xMinOuter && cx <= xMaxOuter && cy >= yMinOuter && cy <= yMaxOuter {
 					centerCnt++
+				}
+				if hasPoly && polyMask[cur] {
+					polyCnt++
 				}
 				for d := 0; d < 4; d++ {
 					nx, ny := cx+dx4[d], cy+dy4[d]
@@ -1654,10 +1707,15 @@ func isolateColorTattooFromSkin(work *image.NRGBA, guidance *SemanticGuidance) (
 					}
 				}
 			}
-			if len(queue) < 40 {
+			polyRatio := float64(polyCnt) / float64(max(1, len(queue)))
+			minSz := 40
+			if hasPoly && polyRatio >= 0.35 {
+				minSz = 18
+			}
+			if len(queue) < minSz {
 				continue
 			}
-			if touchBorder && (centerCnt < 400 || float64(centerCnt)/float64(len(queue)) < 0.55) {
+			if touchBorder && !(hasPoly && polyRatio >= 0.35) && (centerCnt < 400 || float64(centerCnt)/float64(len(queue)) < 0.55) {
 				continue
 			}
 			for _, idx := range queue {
@@ -1678,6 +1736,7 @@ func isolateColorTattooFromSkin(work *image.NRGBA, guidance *SemanticGuidance) (
 	fLab := make([]int32, n)
 	fSizes := make([]int, 1)
 	fTouchBorder := make([]bool, 1)
+	fPolyRatio := make([]float64, 1)
 	maxFSize := 0
 	var maxFCid int32
 	for i := 0; i < n; i++ {
@@ -1688,11 +1747,15 @@ func isolateColorTattooFromSkin(work *image.NRGBA, guidance *SemanticGuidance) (
 		fLab[i] = cid
 		queue = append(queue[:0], i)
 		compTouchBorder := false
+		polyCnt := 0
 		for head := 0; head < len(queue); head++ {
 			cur := queue[head]
 			cx, cy := cur%w, cur/w
 			if cx < bw || cx >= w-bw || cy < bw || cy >= h-bw {
 				compTouchBorder = true
+			}
+			if hasPoly && polyMask[cur] {
+				polyCnt++
 			}
 			for d := 0; d < 4; d++ {
 				nx, ny := cx+dx4[d], cy+dy4[d]
@@ -1712,6 +1775,7 @@ func isolateColorTattooFromSkin(work *image.NRGBA, guidance *SemanticGuidance) (
 		}
 		fSizes = append(fSizes, sz)
 		fTouchBorder = append(fTouchBorder, compTouchBorder)
+		fPolyRatio = append(fPolyRatio, float64(polyCnt)/float64(max(1, sz)))
 	}
 	if maxFSize == 0 {
 		return nil, nil, nil, nil, 0, false
@@ -1722,7 +1786,9 @@ func isolateColorTattooFromSkin(work *image.NRGBA, guidance *SemanticGuidance) (
 	fgCount := 0
 	for i := 0; i < n; i++ {
 		cid := fLab[i]
-		keepComp := cid == maxFCid || (cid > 0 && !fTouchBorder[cid] && float64(fSizes[cid]) >= 0.05*float64(maxFSize))
+		keepComp := cid == maxFCid ||
+			(hasPoly && cid > 0 && fPolyRatio[cid] >= 0.35 && fSizes[cid] >= 18) ||
+			(cid > 0 && !fTouchBorder[cid] && float64(fSizes[cid]) >= 0.05*float64(maxFSize))
 		if keepComp {
 			fg[i] = true
 			fgCount++
@@ -1751,7 +1817,6 @@ func isolateColorTattooFromSkin(work *image.NRGBA, guidance *SemanticGuidance) (
 			wlBuf[i] = float32(wt * lum[i])
 		}
 	}
-	sigmaL := max(24.0, float64(w)/16.0)
 	num := gaussianBlurFloat32(wlBuf, w, h, sigmaL)
 	den := gaussianBlurFloat32(wBuf, w, h, sigmaL)
 
@@ -1795,9 +1860,9 @@ func writeColorIsolated(out, src *image.NRGBA, bgMask, fgMask []bool, illum []fl
 				lEst := max(95.0, float64(illum[idx]))
 				// Lift curved shadow falloff gently toward sunlit reference skin without clipping bright pigments.
 				if lEst < refLum {
-					gain = clampFloat(refLum/lEst, 1.0, 1.32)
+					gain = clampFloat(refLum/lEst, 1.0, 1.38)
 				} else {
-					gain = clampFloat(refLum/lEst, 0.92, 1.0)
+					gain = clampFloat(refLum/lEst, 0.85, 1.0)
 				}
 			}
 
@@ -1884,6 +1949,17 @@ func applyHardGuidanceClip(bgMask, fgMask []bool, w, h int, guidance *SemanticGu
 	}
 	hasFg := len(fgMask) == n
 
+	inPart := make([]bool, n)
+	for _, p := range guidance.TattooParts {
+		r := normBoxToRect(p, w, h)
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			row := y * w
+			for x := r.Min.X; x < r.Max.X; x++ {
+				inPart[row+x] = true
+			}
+		}
+	}
+
 	var clipRect image.Rectangle
 	if guidance.TattooBox != nil {
 		exp := NormalizedBox{
@@ -1910,17 +1986,18 @@ func applyHardGuidanceClip(bgMask, fgMask []bool, w, h int, guidance *SemanticGu
 		}
 	}
 
-	if len(guidance.ExcludeBoxes) > 0 {
-		inPart := make([]bool, n)
-		for _, p := range guidance.TattooParts {
-			r := normBoxToRect(p, w, h)
-			for y := r.Min.Y; y < r.Max.Y; y++ {
-				row := y * w
-				for x := r.Min.X; x < r.Max.X; x++ {
-					inPart[row+x] = true
+	if len(guidance.TattooPolygon) >= 3 {
+		if poly, ok := rasterizePolygonMask(guidance.TattooPolygon, w, h); ok && len(poly) == n {
+			dilatedPoly := binaryDilateDisk(poly, w, h, max(6, w/36), image.Rect(0, 0, w, h))
+			for idx := 0; idx < n; idx++ {
+				if !dilatedPoly[idx] && !inPart[idx] && (!hasFg || !fgMask[idx]) {
+					bgMask[idx] = true
 				}
 			}
 		}
+	}
+
+	if len(guidance.ExcludeBoxes) > 0 {
 		for _, eb := range guidance.ExcludeBoxes {
 			if ea := normBoxArea(eb); ea <= 0.001 || ea >= 0.70 {
 				continue
