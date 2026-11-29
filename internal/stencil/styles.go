@@ -1,13 +1,6 @@
 package stencil
 
-import (
-	"bytes"
-	"image"
-	"image/color"
-	"image/png"
-	"math"
-	"sort"
-)
+import "math"
 
 func renderStudioMode(cur *PreparedImage, params Params) (*Result, error) {
 	switch params.Mode {
@@ -28,553 +21,6 @@ func renderStudioMode(cur *PreparedImage, params Params) (*Result, error) {
 	default:
 		return renderStudioLine(cur, params)
 	}
-}
-
-// buildStudioBgMask identifies paper/studio white background pixels (border-connected
-// near-white regions) merged with cur.BgMask when RemoveBg is enabled.
-func buildStudioBgMask(cur *PreparedImage, params Params) []bool {
-	w, h := cur.Width, cur.Height
-	n := w * h
-	bg := make([]bool, n)
-	if params.RemoveBg && len(cur.BgMask) == n {
-		copy(bg, cur.BgMask)
-	}
-	if cur.ColorImg == nil {
-		return bg
-	}
-
-	b := cur.ColorImg.Bounds()
-	isWhitePaper := func(x, y int) bool {
-		c := cur.ColorImg.NRGBAAt(b.Min.X+x, b.Min.Y+y)
-		if c.A < 32 {
-			return true
-		}
-		return c.R >= 246 && c.G >= 246 && c.B >= 246
-	}
-
-	// Only flood-fill white background if border has substantial pure-white paper pixels
-	// (avoids chewing into an unisolated bright edge of a dark photo).
-	borderWhite := 0
-	borderTotal := 0
-	for x := 0; x < w; x++ {
-		borderTotal += 2
-		if isWhitePaper(x, 0) {
-			borderWhite++
-		}
-		if isWhitePaper(x, h-1) {
-			borderWhite++
-		}
-	}
-	for y := 1; y < h-1; y++ {
-		borderTotal += 2
-		if isWhitePaper(0, y) {
-			borderWhite++
-		}
-		if isWhitePaper(w-1, y) {
-			borderWhite++
-		}
-	}
-	if borderTotal == 0 || float64(borderWhite)/float64(borderTotal) < 0.25 {
-		return bg
-	}
-
-	vis := make([]bool, n)
-	queue := make([]int, 0, 2*(w+h)+64)
-	tryEnqueue := func(x, y int) {
-		idx := y*w + x
-		if !vis[idx] && isWhitePaper(x, y) {
-			vis[idx] = true
-			bg[idx] = true
-			queue = append(queue, idx)
-		}
-	}
-	for x := 0; x < w; x++ {
-		tryEnqueue(x, 0)
-		tryEnqueue(x, h-1)
-	}
-	for y := 1; y < h-1; y++ {
-		tryEnqueue(0, y)
-		tryEnqueue(w-1, y)
-	}
-	dx4 := [4]int{-1, 1, 0, 0}
-	dy4 := [4]int{0, 0, -1, 1}
-	for head := 0; head < len(queue); head++ {
-		curIdx := queue[head]
-		cx, cy := curIdx%w, curIdx/w
-		for d := 0; d < 4; d++ {
-			nx, ny := cx+dx4[d], cy+dy4[d]
-			if nx >= 0 && nx < w && ny >= 0 && ny < h {
-				tryEnqueue(nx, ny)
-			}
-		}
-	}
-	return bg
-}
-
-func isWhiteBorderImage(img *image.NRGBA) bool {
-	if img == nil {
-		return false
-	}
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w < 4 || h < 4 {
-		return false
-	}
-	white, total := 0, 0
-	for x := 0; x < w; x += 2 {
-		c0 := img.NRGBAAt(b.Min.X+x, b.Min.Y)
-		c1 := img.NRGBAAt(b.Min.X+x, b.Min.Y+h-1)
-		total += 2
-		if c0.R >= 244 && c0.G >= 244 && c0.B >= 244 {
-			white++
-		}
-		if c1.R >= 244 && c1.G >= 244 && c1.B >= 244 {
-			white++
-		}
-	}
-	for y := 0; y < h; y += 2 {
-		c0 := img.NRGBAAt(b.Min.X, b.Min.Y+y)
-		c1 := img.NRGBAAt(b.Min.X+w-1, b.Min.Y+y)
-		total += 2
-		if c0.R >= 244 && c0.G >= 244 && c0.B >= 244 {
-			white++
-		}
-		if c1.R >= 244 && c1.G >= 244 && c1.B >= 244 {
-			white++
-		}
-	}
-	return total > 0 && float64(white)/float64(total) >= 0.45
-}
-
-func fgPercentileBounds(buf *GrayBuffer, bgMask []bool, lowPct, highPct float64) (uint8, uint8) {
-	if buf == nil || len(buf.Data) == 0 {
-		return 0, 255
-	}
-	var hist [256]int
-	total := 0
-	hasMask := len(bgMask) == len(buf.Data)
-	for i, v := range buf.Data {
-		if hasMask && bgMask[i] {
-			continue
-		}
-		hist[v]++
-		total++
-	}
-	if total == 0 {
-		for _, v := range buf.Data {
-			hist[v]++
-		}
-		total = len(buf.Data)
-	}
-	lowTarget := int(float64(total) * clampFloat(lowPct, 0.0, 0.25))
-	highTarget := int(float64(total) * clampFloat(highPct, 0.75, 1.0))
-
-	cum := 0
-	lo, hi := 0, 255
-	loFound := false
-	for v := 0; v < 256; v++ {
-		cum += hist[v]
-		if !loFound && cum >= lowTarget {
-			lo = v
-			loFound = true
-		}
-		if cum >= highTarget {
-			hi = v
-			break
-		}
-	}
-	if hi <= lo+12 {
-		return 0, 255
-	}
-	return uint8(lo), uint8(hi)
-}
-
-func stretchFgGray(buf *GrayBuffer, bgMask []bool, lowPct, highPct float64) *GrayBuffer {
-	lo, hi := fgPercentileBounds(buf, bgMask, lowPct, highPct)
-	span := float64(hi - lo)
-	out := make([]uint8, len(buf.Data))
-	hasMask := len(bgMask) == len(buf.Data)
-	for i, v := range buf.Data {
-		if hasMask && bgMask[i] {
-			out[i] = 255
-			continue
-		}
-		scaled := 255.0 * (float64(v) - float64(lo)) / span
-		out[i] = clampUint8(scaled)
-	}
-	return &GrayBuffer{Width: buf.Width, Height: buf.Height, Data: out}
-}
-
-// extractStudioTone computes an edge-preserved continuous grayscale tone buffer tuned
-// for B&W realism, blackwork, and stipple gradients without washing out clean tattoos.
-func extractStudioTone(cur *PreparedImage, bgMask []bool) *GrayBuffer {
-	w, h := cur.Width, cur.Height
-	n := w * h
-	var base *GrayBuffer
-	if cur.ColorImg != nil {
-		raw := ToGrayscale(cur.ColorImg)
-		if cur.Kind == SourcePhoto && !isWhiteBorderImage(cur.ColorImg) && cur.ToneGray != nil && len(cur.ToneGray.Data) == n {
-			blended := make([]uint8, n)
-			for i := 0; i < n; i++ {
-				blended[i] = clampUint8(0.50*float64(cur.ToneGray.Data[i]) + 0.50*float64(raw.Data[i]))
-			}
-			base = &GrayBuffer{Width: w, Height: h, Data: blended}
-		} else {
-			base = raw
-		}
-	} else if cur.ToneGray != nil {
-		base = cur.ToneGray
-	} else {
-		base = cur.BaseGray
-	}
-	smooth := BilateralGray(base, 2, 1.8, 22)
-	return stretchFgGray(smooth, bgMask, 0.015, 0.965)
-}
-
-// extractColorAwareLineSrc builds an outline-focused luminance buffer by combining HSV
-// Value max(R,G,B) with structural local contrast enhancement so dark drawn ink
-// outlines, eye pupils, leaf veins, and hood ticks stay sharp while flat color fills remain bright.
-func extractColorAwareLineSrc(cur *PreparedImage, bgMask []bool) *GrayBuffer {
-	w, h := cur.Width, cur.Height
-	n := w * h
-	if cur.ColorImg == nil {
-		if cur.LineGray != nil {
-			return cur.LineGray
-		}
-		return cur.BaseGray
-	}
-	valBuf := ToValueGrayscale(cur.ColorImg)
-	lumBuf := ToGrayscale(cur.ColorImg)
-	mixed := make([]uint8, n)
-	for i := 0; i < n; i++ {
-		if len(bgMask) == n && bgMask[i] {
-			mixed[i] = 255
-			continue
-		}
-		mixed[i] = clampUint8(0.68*float64(valBuf.Data[i]) + 0.32*float64(lumBuf.Data[i]))
-	}
-	// Normalize uneven photo lighting (bright nose highlight vs. deep limb shadow) before ridge extraction.
-	if cur.Kind == SourcePhoto {
-		wideSigma := max(18.0, float64(w)/24.0)
-		wideBg := gaussianBlurSeparable(mixed, w, h, wideSigma)
-		for i := 0; i < n; i++ {
-			if len(bgMask) == n && bgMask[i] {
-				continue
-			}
-			norm := clampFloat(235.0*float64(mixed[i])/max(75.0, wideBg[i]), 0.0, 255.0)
-			mixed[i] = clampUint8(0.55*norm + 0.45*float64(mixed[i]))
-		}
-	}
-	// Light local high-pass valley boost sharpens subtle leaf veins, beard lines, and iris details
-	// inside midtone color fills without darkening flat color regions.
-	localBg := gaussianBlurSeparable(mixed, w, h, 3.2)
-	boosted := make([]uint8, n)
-	for i := 0; i < n; i++ {
-		if len(bgMask) == n && bgMask[i] {
-			boosted[i] = 255
-			continue
-		}
-		orig := float64(mixed[i])
-		valley := max(0.0, localBg[i]-orig)
-		boosted[i] = clampUint8(orig - 0.55*valley)
-	}
-	smooth := BilateralGray(&GrayBuffer{Width: w, Height: h, Data: boosted}, 1, 1.1, 12)
-	return stretchFgGray(smooth, bgMask, 0.01, 0.92)
-}
-
-func bilateralNRGBA(src *image.NRGBA, radius int, sigmaS, sigmaR float64) *image.NRGBA {
-	b := src.Bounds()
-	w, h := b.Dx(), b.Dy()
-	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
-	if w < 3 || h < 3 {
-		copy(dst.Pix, src.Pix)
-		return dst
-	}
-
-	invTwoSigmaS2 := 1.0 / (2.0 * sigmaS * sigmaS)
-	invTwoSigmaR2 := 1.0 / (2.0 * sigmaR * sigmaR)
-	spatial := make([]float64, (2*radius+1)*(2*radius+1))
-	for dy := -radius; dy <= radius; dy++ {
-		for dx := -radius; dx <= radius; dx++ {
-			spatial[(dy+radius)*(2*radius+1)+(dx+radius)] = math.Exp(-float64(dx*dx+dy*dy) * invTwoSigmaS2)
-		}
-	}
-
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			c0 := src.NRGBAAt(b.Min.X+x, b.Min.Y+y)
-			r0, g0, b0 := float64(c0.R), float64(c0.G), float64(c0.B)
-			var wSum, rSum, gSum, bSum float64
-			for dy := -radius; dy <= radius; dy++ {
-				ny := clampInt(y+dy, 0, h-1)
-				sRow := (dy + radius) * (2*radius + 1)
-				for dx := -radius; dx <= radius; dx++ {
-					nx := clampInt(x+dx, 0, w-1)
-					cn := src.NRGBAAt(b.Min.X+nx, b.Min.Y+ny)
-					dr := float64(cn.R) - r0
-					dg := float64(cn.G) - g0
-					db := float64(cn.B) - b0
-					dist2 := (dr*dr + dg*dg + db*db) / 3.0
-					wt := spatial[sRow+(dx+radius)] * math.Exp(-dist2*invTwoSigmaR2)
-					wSum += wt
-					rSum += wt * float64(cn.R)
-					gSum += wt * float64(cn.G)
-					bSum += wt * float64(cn.B)
-				}
-			}
-			if wSum <= 0 {
-				dst.SetNRGBA(x, y, c0)
-				continue
-			}
-			dst.SetNRGBA(x, y, color.NRGBA{
-				R: clampUint8(rSum / wSum),
-				G: clampUint8(gSum / wSum),
-				B: clampUint8(bSum / wSum),
-				A: 255,
-			})
-		}
-	}
-	return dst
-}
-
-func renderOriginal(cur *PreparedImage, params Params) (*Result, error) {
-	w, h := cur.Width, cur.Height
-	n := w * h
-	out := image.NewNRGBA(image.Rect(0, 0, w, h))
-
-	if cur.ColorImg != nil {
-		b := cur.ColorImg.Bounds()
-		for y := 0; y < h; y++ {
-			for x := 0; x < w; x++ {
-				c := cur.ColorImg.NRGBAAt(b.Min.X+x, b.Min.Y+y)
-				if c.A < 32 {
-					out.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
-				} else if c.A < 255 {
-					a := float64(c.A) / 255.0
-					out.SetNRGBA(x, y, color.NRGBA{
-						R: clampUint8(float64(c.R)*a + 255.0*(1.0-a)),
-						G: clampUint8(float64(c.G)*a + 255.0*(1.0-a)),
-						B: clampUint8(float64(c.B)*a + 255.0*(1.0-a)),
-						A: 255,
-					})
-				} else {
-					out.SetNRGBA(x, y, color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255})
-				}
-			}
-		}
-	} else {
-		buf := cur.BaseGray
-		if buf == nil {
-			buf = cur.Gray
-		}
-		for y := 0; y < h; y++ {
-			for x := 0; x < w; x++ {
-				v := buf.Data[y*w+x]
-				out.SetNRGBA(x, y, color.NRGBA{R: v, G: v, B: v, A: 255})
-			}
-		}
-	}
-
-	if params.RemoveBg && len(cur.BgMask) == n {
-		for y := 0; y < h; y++ {
-			row := y * w
-			for x := 0; x < w; x++ {
-				if cur.BgMask[row+x] {
-					out.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
-				}
-			}
-		}
-	}
-
-	if params.Mirror {
-		MirrorNRGBAHorizontal(out)
-	}
-	if params.Invert {
-		InvertNRGBA(out)
-	}
-	if len(params.EraseStrokes) > 0 {
-		ApplyEraseStrokesNRGBA(out, params.EraseStrokes, params.Invert)
-	}
-
-	pngBytes, err := EncodeNRGBAPNG(out)
-	if err != nil {
-		return nil, err
-	}
-	return &Result{
-		PNGBytes:       pngBytes,
-		WidthPx:        w,
-		HeightPx:       h,
-		Algorithm:      AlgorithmOriginal,
-		SourceKind:     cur.Kind,
-		InkCoveragePct: MeasureInkCoverageNRGBA(out),
-	}, nil
-}
-
-func renderColorRealism(cur *PreparedImage, params Params) (*Result, error) {
-	w, h := cur.Width, cur.Height
-	n := w * h
-	bgMask := buildStudioBgMask(cur, params)
-
-	src := cur.ColorImg
-	if src == nil {
-		src = image.NewNRGBA(image.Rect(0, 0, w, h))
-		buf := cur.BaseGray
-		if buf == nil {
-			buf = cur.Gray
-		}
-		for y := 0; y < h; y++ {
-			for x := 0; x < w; x++ {
-				v := buf.Data[y*w+x]
-				src.SetNRGBA(x, y, color.NRGBA{R: v, G: v, B: v, A: 255})
-			}
-		}
-	}
-
-	smooth := bilateralNRGBA(src, 2, 1.5, 22.0)
-	lumRaw := ToGrayscale(smooth)
-	blurredLum := boxBlurIntegral(lumRaw.Data, w, h, 1)
-
-	contrast := clampFloat(1.10+float64(params.Threshold)*0.008, 0.72, 1.48)
-	satBoost := clampFloat(1.26+float64(params.Threshold)*0.005, 0.80, 1.60)
-	const sharpAmt = 0.48
-
-	out := image.NewNRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		row := y * w
-		for x := 0; x < w; x++ {
-			idx := row + x
-			if bgMask[idx] {
-				out.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
-				continue
-			}
-			c := smooth.NRGBAAt(x, y)
-			r, g, b := float64(c.R), float64(c.G), float64(c.B)
-			yOrig := 0.299*r + 0.587*g + 0.114*b
-			detail := yOrig - float64(blurredLum[idx])
-
-			ySharp := clampFloat(yOrig+sharpAmt*detail, 0.0, 255.0)
-			// Anchor deep ink blacks and keep near-white highlights clean.
-			yScaled := clampFloat(128.0+(ySharp-128.0)*contrast, 0.0, 255.0)
-			if yScaled < 44.0 {
-				t := yScaled / 44.0
-				yScaled = 44.0 * t * t
-			}
-			// Pull nearly neutral skin glare gently toward crisp paper white.
-			maxCh := max(r, max(g, b))
-			minCh := min(r, min(g, b))
-			chroma := maxCh - minCh
-			if yScaled > 224.0 && chroma < 24.0 {
-				blend := clampFloat((yScaled-224.0)/24.0, 0.0, 1.0)
-				yScaled = yScaled*(1.0-blend) + 255.0*blend
-			}
-
-			yRatio := 1.0
-			if yOrig > 1.0 {
-				yRatio = yScaled / yOrig
-			}
-			r1 := r * yRatio
-			g1 := g * yRatio
-			b1 := b * yRatio
-
-			rFinal := yScaled + (r1-yScaled)*satBoost
-			gFinal := yScaled + (g1-yScaled)*satBoost
-			bFinal := yScaled + (b1-yScaled)*satBoost
-
-			out.SetNRGBA(x, y, color.NRGBA{
-				R: clampUint8(rFinal),
-				G: clampUint8(gFinal),
-				B: clampUint8(bFinal),
-				A: 255,
-			})
-		}
-	}
-
-	if params.Mirror {
-		MirrorNRGBAHorizontal(out)
-	}
-	if params.Invert {
-		InvertNRGBA(out)
-	}
-	if len(params.EraseStrokes) > 0 {
-		ApplyEraseStrokesNRGBA(out, params.EraseStrokes, params.Invert)
-	}
-
-	pngBytes, err := EncodeNRGBAPNG(out)
-	if err != nil {
-		return nil, err
-	}
-	_ = n
-	return &Result{
-		PNGBytes:       pngBytes,
-		WidthPx:        w,
-		HeightPx:       h,
-		Algorithm:      AlgorithmColorRealism,
-		SourceKind:     cur.Kind,
-		InkCoveragePct: MeasureInkCoverageNRGBA(out),
-	}, nil
-}
-
-func renderBWRealism(cur *PreparedImage, params Params) (*Result, error) {
-	w, h := cur.Width, cur.Height
-	n := w * h
-	bgMask := buildStudioBgMask(cur, params)
-	tone := extractStudioTone(cur, bgMask)
-	clahe := CLAHE(tone, 8, 8, 1.8)
-
-	blended := make([]uint8, n)
-	for i := 0; i < n; i++ {
-		if bgMask[i] {
-			blended[i] = 255
-			continue
-		}
-		blended[i] = clampUint8(0.55*float64(tone.Data[i]) + 0.45*float64(clahe.Data[i]))
-	}
-	stretched := stretchFgGray(&GrayBuffer{Width: w, Height: h, Data: blended}, bgMask, 0.01, 0.965)
-	blurred := boxBlurIntegral(stretched.Data, w, h, 1)
-
-	gamma := math.Pow(2.0, float64(params.Threshold)/55.0)
-	out := make([]uint8, n)
-	for i := 0; i < n; i++ {
-		if bgMask[i] {
-			out[i] = 255
-			continue
-		}
-		v := float64(stretched.Data[i]) + 0.38*(float64(stretched.Data[i])-float64(blurred[i]))
-		t := clampFloat(v/255.0, 0.0, 1.0)
-		// Velvety photographic S-curve + gamma adjustment.
-		t = math.Pow(t, gamma)
-		sCurve := t * t * (3.0 - 2.0*t)
-		t = 0.65*t + 0.35*sCurve
-		gv := t * 255.0
-		if gv >= 245.0 {
-			out[i] = 255
-		} else {
-			out[i] = clampUint8(gv)
-		}
-	}
-
-	if params.Mirror {
-		MirrorGrayHorizontal(out, w, h)
-	}
-	if params.Invert {
-		InvertGray(out)
-	}
-	if len(params.EraseStrokes) > 0 {
-		ApplyEraseStrokesGray(out, w, h, params.EraseStrokes, params.Invert)
-	}
-
-	pngBytes, err := EncodeGrayPNG(out, w, h)
-	if err != nil {
-		return nil, err
-	}
-	return &Result{
-		PNGBytes:       pngBytes,
-		WidthPx:        w,
-		HeightPx:       h,
-		Algorithm:      AlgorithmBWRealism,
-		SourceKind:     cur.Kind,
-		InkCoveragePct: MeasureInkCoverageGray(out),
-	}, nil
 }
 
 func renderBlackwork(cur *PreparedImage, params Params) (*Result, error) {
@@ -647,6 +93,40 @@ func renderBlackwork(cur *PreparedImage, params Params) (*Result, error) {
 	}, nil
 }
 
+func buildTaperedFlowOutlines(lineSrc *GrayBuffer, bgMask []bool, thresholdOffset, minSegLen, structThick, fineThick int) []uint8 {
+	w, h := lineSrc.Width, lineSrc.Height
+	n := w * h
+	structural, fineOnly := extractMultiscaleSplit(lineSrc, thresholdOffset)
+	HollowSolidMasses(structural, w, h, 4)
+	HollowSolidMasses(fineOnly, w, h, 3)
+	CleanExternalBgMask(structural, bgMask)
+	CleanExternalBgMask(fineOnly, bgMask)
+	if minSegLen > 0 {
+		CleanSmallComponents(structural, w, h, minSegLen)
+		CleanSmallComponents(fineOnly, w, h, max(2, minSegLen-1))
+	}
+
+	thickStruct := ThickenSkeleton(structural, w, h, structThick)
+	thickFine := ThickenSkeleton(fineOnly, w, h, fineThick)
+	out := make([]uint8, n)
+	for i := 0; i < n; i++ {
+		if len(bgMask) == n && bgMask[i] {
+			continue
+		}
+		if thickStruct[i] != 0 || thickFine[i] != 0 {
+			out[i] = 1
+		}
+	}
+	anchors := extractSmallDarkAnchors(lineSrc, bgMask, thresholdOffset)
+	for i, a := range anchors {
+		if a != 0 && (len(bgMask) != n || !bgMask[i]) {
+			out[i] = 1
+		}
+	}
+	CleanExternalBgMask(out, bgMask)
+	return out
+}
+
 func renderStipple(cur *PreparedImage, params Params) (*Result, error) {
 	w, h := cur.Width, cur.Height
 	n := w * h
@@ -654,17 +134,20 @@ func renderStipple(cur *PreparedImage, params Params) (*Result, error) {
 	lineSrc := extractColorAwareLineSrc(cur, bgMask)
 	tone := extractStudioTone(cur, bgMask)
 
-	lines := ExtractFlowLines(lineSrc, params.Threshold+6)
-	CleanExternalBgMask(lines, bgMask)
-	CleanSmallComponents(lines, w, h, 3)
-	thickness := 2 + clampInt(params.StrokeWidth, 0, 1)
-	if w < 460 {
-		thickness = 1 + clampInt(params.StrokeWidth, 0, 2)
+	structThick := clampInt(1+clampInt(params.StrokeWidth, 0, 2), 1, 3)
+	if w >= 640 && params.StrokeWidth == 0 {
+		structThick = 2
 	}
-	thickLines := ThickenSkeleton(lines, w, h, thickness)
+	fineThick := 1
+	if params.StrokeWidth >= 2 {
+		fineThick = 2
+	}
+	outlines := buildTaperedFlowOutlines(lineSrc, bgMask, params.Threshold+6, 3, structThick, fineThick)
+	shadingField := extractShadingField(tone, bgMask, outlines)
+	lineGuard := ThickenSkeleton(outlines, w, h, 2)
 
 	bn := BlueNoise32()
-	whiteCut := clampFloat(212.0+float64(params.Threshold)*0.55, 165.0, 238.0)
+	whiteCut := clampFloat(216.0+float64(params.Threshold)*0.55, 168.0, 240.0)
 	toneScale := clampFloat(1.0+float64(params.Threshold)*0.008, 0.60, 1.45)
 
 	out := make([]uint8, n)
@@ -676,16 +159,19 @@ func renderStipple(cur *PreparedImage, params Params) (*Result, error) {
 			if bgMask[idx] {
 				continue
 			}
-			if thickLines[idx] != 0 {
+			if outlines[idx] != 0 {
 				out[idx] = 1
 				continue
 			}
-			lum := float64(tone.Data[idx])
+			lum := float64(shadingField.Data[idx])
 			if lum >= whiteCut {
 				continue
 			}
 			t := clampFloat((whiteCut-lum)/whiteCut, 0.0, 1.0)
-			density := clampFloat(math.Pow(t, 1.25)*0.84*toneScale, 0.0, 0.88)
+			if lineGuard[idx] != 0 && t < 0.30 {
+				continue
+			}
+			density := clampFloat(math.Pow(t, 1.35)*0.80*toneScale, 0.0, 0.84)
 			if density > float64(bn[bnRow+(x&31)]) {
 				out[idx] = 1
 			}
@@ -817,20 +303,93 @@ func extractIsoContour(buf *GrayBuffer, bgMask []bool, cutoff uint8, minRegionPx
 	return boundary
 }
 
+// dashContourChains walks each 1-px contour curve along its connected 8-neighborhood
+// and emits crisp uniform dashes regardless of curve orientation (including 45° diagonals).
+func dashContourChains(contour []uint8, w, h, dashOn, dashOff int) []uint8 {
+	n := w * h
+	out := make([]uint8, n)
+	period := dashOn + dashOff
+	if w < 3 || h < 3 || len(contour) != n || period <= 0 || dashOn <= 0 {
+		return out
+	}
+
+	dx8 := [8]int{1, 1, 0, -1, -1, -1, 0, 1}
+	dy8 := [8]int{0, 1, 1, 1, 0, -1, -1, -1}
+	vis := make([]bool, n)
+
+	walkFrom := func(start int) {
+		cur := start
+		prevDx, prevDy := 0, 0
+		step := 0
+		for cur >= 0 {
+			vis[cur] = true
+			if step%period < dashOn {
+				out[cur] = 1
+			}
+			cx, cy := cur%w, cur/w
+			bestNext := -1
+			bestScore := -1_000_000
+			bestDx, bestDy := 0, 0
+			for d := 0; d < 8; d++ {
+				nx, ny := cx+dx8[d], cy+dy8[d]
+				if nx < 0 || nx >= w || ny < 0 || ny >= h {
+					continue
+				}
+				nIdx := ny*w + nx
+				if contour[nIdx] == 0 || vis[nIdx] {
+					continue
+				}
+				// Prefer forward continuation along the tangent and 4-connected steps over diagonals.
+				score := (dx8[d]*prevDx+dy8[d]*prevDy)*10 - (dx8[d]*dx8[d] + dy8[d]*dy8[d])
+				if score > bestScore {
+					bestScore = score
+					bestNext = nIdx
+					bestDx, bestDy = dx8[d], dy8[d]
+				}
+			}
+			cur = bestNext
+			prevDx, prevDy = bestDx, bestDy
+			step++
+		}
+	}
+
+	// Pass 1: start from endpoints (degree <= 1) so open curves dash cleanly end-to-end.
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			idx := y*w + x
+			if contour[idx] == 0 || vis[idx] {
+				continue
+			}
+			deg := 0
+			for d := 0; d < 8; d++ {
+				nx, ny := x+dx8[d], y+dy8[d]
+				if nx >= 0 && nx < w && ny >= 0 && ny < h && contour[ny*w+nx] != 0 {
+					deg++
+				}
+			}
+			if deg <= 1 {
+				walkFrom(idx)
+			}
+		}
+	}
+	// Pass 2: walk any remaining closed loops or junction branches.
+	for i := 0; i < n; i++ {
+		if contour[i] != 0 && !vis[i] {
+			walkFrom(i)
+		}
+	}
+	return out
+}
+
 func renderStudioLine(cur *PreparedImage, params Params) (*Result, error) {
-	w, h := cur.Width, cur.Height
+	w := cur.Width
 	bgMask := buildStudioBgMask(cur, params)
 	lineSrc := extractColorAwareLineSrc(cur, bgMask)
 
-	lines := ExtractMultiscaleFlowLines(lineSrc, params.Threshold+8)
-	HollowSolidMasses(lines, w, h, 4)
-	CleanExternalBgMask(lines, bgMask)
 	minSegLen := 3
 	if params.Threshold < -20 {
 		minSegLen = 5
 	}
-	CleanSmallComponents(lines, w, h, minSegLen)
-
 	baseThick := 1
 	if w >= 480 {
 		baseThick = 2
@@ -839,15 +398,9 @@ func renderStudioLine(cur *PreparedImage, params Params) (*Result, error) {
 	if params.Paper == PaperStencil {
 		paperBoost = 1
 	}
-	thickness := clampInt(baseThick+paperBoost+clampInt(params.StrokeWidth, 0, 2), 1, 4)
-	out := ThickenSkeleton(lines, w, h, thickness)
-	anchors := extractSmallDarkAnchors(lineSrc, bgMask, params.Threshold)
-	for i, a := range anchors {
-		if a != 0 && !bgMask[i] {
-			out[i] = 1
-		}
-	}
-	CleanExternalBgMask(out, bgMask)
+	structThick := clampInt(baseThick+paperBoost+clampInt(params.StrokeWidth, 0, 2), 1, 4)
+	fineThick := clampInt(1+paperBoost+clampInt(params.StrokeWidth, 0, 1), 1, 3)
+	out := buildTaperedFlowOutlines(lineSrc, bgMask, params.Threshold+8, minSegLen, structThick, fineThick)
 
 	return finalizeBinaryStudioResult(out, cur, params, AlgorithmStudioLine)
 }
@@ -859,11 +412,6 @@ func renderShadingMap(cur *PreparedImage, params Params) (*Result, error) {
 	lineSrc := extractColorAwareLineSrc(cur, bgMask)
 	tone := extractStudioTone(cur, bgMask)
 
-	lines := ExtractMultiscaleFlowLines(lineSrc, params.Threshold+5)
-	HollowSolidMasses(lines, w, h, 4)
-	CleanExternalBgMask(lines, bgMask)
-	CleanSmallComponents(lines, w, h, 3)
-
 	baseThick := 1
 	if w >= 480 {
 		baseThick = 2
@@ -872,40 +420,33 @@ func renderShadingMap(cur *PreparedImage, params Params) (*Result, error) {
 	if params.Paper == PaperStencil {
 		paperBoost = 1
 	}
-	thickness := clampInt(baseThick+paperBoost+clampInt(params.StrokeWidth, 0, 2), 1, 3)
-	primary := ThickenSkeleton(lines, w, h, thickness)
-	anchors := extractSmallDarkAnchors(lineSrc, bgMask, params.Threshold)
-	for i, a := range anchors {
-		if a != 0 && !bgMask[i] {
-			primary[i] = 1
-		}
-	}
+	structThick := clampInt(baseThick+paperBoost+clampInt(params.StrokeWidth, 0, 2), 1, 3)
+	fineThick := clampInt(1+paperBoost+clampInt(params.StrokeWidth, 0, 1), 1, 2)
+	primary := buildTaperedFlowOutlines(lineSrc, bgMask, params.Threshold+5, 3, structThick, fineThick)
 
-	smoothTone := BilateralGray(tone, 3, 2.4, 26)
-	deepCut := clampUint8(88.0 + float64(params.Threshold)*0.75)
-	midCut := clampUint8(158.0 + float64(params.Threshold)*0.65)
+	shadingField := extractShadingField(tone, bgMask, primary)
+	deepCut := clampUint8(96.0 + float64(params.Threshold)*0.75)
+	midCut := clampUint8(168.0 + float64(params.Threshold)*0.65)
 	minRegionPx := max(28, n/10000)
 
-	deepContour := extractIsoContour(smoothTone, bgMask, deepCut, minRegionPx)
-	midContour := extractIsoContour(smoothTone, bgMask, midCut, minRegionPx)
+	deepContour := extractIsoContour(shadingField, bgMask, deepCut, minRegionPx)
+	ThinZhangSuen(deepContour, w, h)
+	deepDashed := dashContourChains(deepContour, w, h, 4, 3)
+
+	midContour := extractIsoContour(shadingField, bgMask, midCut, minRegionPx)
+	ThinZhangSuen(midContour, w, h)
+	midDashed := dashContourChains(midContour, w, h, 2, 4)
+
 	nearPrimary := ThickenSkeleton(primary, w, h, 3)
 
 	out := make([]uint8, n)
 	copy(out, primary)
-	for y := 0; y < h; y++ {
-		row := y * w
-		for x := 0; x < w; x++ {
-			idx := row + x
-			if bgMask[idx] || nearPrimary[idx] != 0 {
-				continue
-			}
-			if deepContour[idx] != 0 && (x+y)%6 < 4 {
-				out[idx] = 1
-				continue
-			}
-			if out[idx] == 0 && midContour[idx] != 0 && (x+y)%6 < 2 {
-				out[idx] = 1
-			}
+	for i := 0; i < n; i++ {
+		if bgMask[i] || nearPrimary[i] != 0 {
+			continue
+		}
+		if deepDashed[i] != 0 || midDashed[i] != 0 {
+			out[i] = 1
 		}
 	}
 	CleanExternalBgMask(out, bgMask)
@@ -920,15 +461,17 @@ func renderDotwork(cur *PreparedImage, params Params) (*Result, error) {
 	lineSrc := extractColorAwareLineSrc(cur, bgMask)
 	tone := extractStudioTone(cur, bgMask)
 
-	lines := ExtractFlowLines(lineSrc, params.Threshold+4)
-	HollowSolidMasses(lines, w, h, 4)
-	CleanExternalBgMask(lines, bgMask)
-	CleanSmallComponents(lines, w, h, 3)
-	thickness := 1 + clampInt(params.StrokeWidth, 0, 1)
-	fineLines := ThickenSkeleton(lines, w, h, thickness)
+	structThick := 1 + clampInt(params.StrokeWidth, 0, 1)
+	fineThick := 1
+	if params.StrokeWidth >= 2 {
+		fineThick = 2
+	}
+	fineLines := buildTaperedFlowOutlines(lineSrc, bgMask, params.Threshold+4, 3, structThick, fineThick)
+	shadingField := extractShadingField(tone, bgMask, fineLines)
+	lineGuard := ThickenSkeleton(fineLines, w, h, 2)
 
 	bn := BlueNoise32()
-	whiteCut := clampFloat(198.0+float64(params.Threshold)*0.55, 155.0, 232.0)
+	whiteCut := clampFloat(204.0+float64(params.Threshold)*0.55, 158.0, 234.0)
 	toneScale := clampFloat(1.0+float64(params.Threshold)*0.008, 0.55, 1.40)
 
 	out := make([]uint8, n)
@@ -944,13 +487,20 @@ func renderDotwork(cur *PreparedImage, params Params) (*Result, error) {
 				out[idx] = 1
 				continue
 			}
-			lum := float64(tone.Data[idx])
+			lum := float64(shadingField.Data[idx])
 			if lum >= whiteCut {
 				continue
 			}
 			t := clampFloat((whiteCut-lum)/whiteCut, 0.0, 1.0)
-			density := clampFloat(math.Pow(t, 1.55)*0.38*toneScale, 0.0, 0.42)
+			if lineGuard[idx] != 0 && t < 0.35 {
+				continue
+			}
+			density := clampFloat(math.Pow(t, 1.60)*0.36*toneScale, 0.0, 0.40)
 			if density > float64(bn[bnRow+(x&31)]) {
+				// Avoid 4-connected clumping in light dotwork areas for cleaner airy grain.
+				if t < 0.55 && ((x > 0 && out[idx-1] != 0) || (y > 0 && out[idx-w] != 0)) {
+					continue
+				}
 				out[idx] = 1
 			}
 		}
@@ -980,124 +530,3 @@ func finalizeBinaryStudioResult(bin []uint8, cur *PreparedImage, params Params, 
 		InkCoveragePct: MeasureInkCoveragePct(bin, params.Invert),
 	}, nil
 }
-
-// MirrorNRGBAHorizontal flips an NRGBA image left-to-right in place.
-func MirrorNRGBAHorizontal(img *image.NRGBA) {
-	if img == nil {
-		return
-	}
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	for y := 0; y < h; y++ {
-		for x := 0; x < w/2; x++ {
-			mx := w - 1 - x
-			offL := img.PixOffset(b.Min.X+x, b.Min.Y+y)
-			offR := img.PixOffset(b.Min.X+mx, b.Min.Y+y)
-			for c := 0; c < 4; c++ {
-				img.Pix[offL+c], img.Pix[offR+c] = img.Pix[offR+c], img.Pix[offL+c]
-			}
-		}
-	}
-}
-
-// MirrorGrayHorizontal flips an 8-bit grayscale buffer left-to-right in place.
-func MirrorGrayHorizontal(data []uint8, w, h int) {
-	if w <= 1 || h <= 0 || len(data) != w*h {
-		return
-	}
-	for y := 0; y < h; y++ {
-		row := y * w
-		for x := 0; x < w/2; x++ {
-			mx := w - 1 - x
-			data[row+x], data[row+mx] = data[row+mx], data[row+x]
-		}
-	}
-}
-
-// InvertNRGBA negates RGB channels in place while keeping alpha at 255.
-func InvertNRGBA(img *image.NRGBA) {
-	if img == nil {
-		return
-	}
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			off := img.PixOffset(b.Min.X+x, b.Min.Y+y)
-			img.Pix[off] = 255 - img.Pix[off]
-			img.Pix[off+1] = 255 - img.Pix[off+1]
-			img.Pix[off+2] = 255 - img.Pix[off+2]
-		}
-	}
-}
-
-// InvertGray negates all pixel intensities in place.
-func InvertGray(data []uint8) {
-	for i, v := range data {
-		data[i] = 255 - v
-	}
-}
-
-// EncodeNRGBAPNG encodes a 24/32-bit NRGBA studio image as PNG.
-func EncodeNRGBAPNG(img *image.NRGBA) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := png.Encoder{CompressionLevel: png.BestSpeed}
-	if err := enc.Encode(&buf, img); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// EncodeGrayPNG encodes a w x h 8-bit grayscale buffer as PNG.
-func EncodeGrayPNG(data []uint8, w, h int) ([]byte, error) {
-	img := &image.Gray{
-		Pix:    data,
-		Stride: w,
-		Rect:   image.Rect(0, 0, w, h),
-	}
-	var buf bytes.Buffer
-	enc := png.Encoder{CompressionLevel: png.BestSpeed}
-	if err := enc.Encode(&buf, img); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// MeasureInkCoverageNRGBA returns approximate non-white ink density percentage [0..100].
-func MeasureInkCoverageNRGBA(img *image.NRGBA) float64 {
-	if img == nil {
-		return 0
-	}
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 {
-		return 0
-	}
-	inkSum := 0.0
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			c := img.NRGBAAt(b.Min.X+x, b.Min.Y+y)
-			lum := 0.299*float64(c.R) + 0.587*float64(c.G) + 0.114*float64(c.B)
-			if lum < 245.0 {
-				inkSum += (255.0 - lum) / 255.0
-			}
-		}
-	}
-	return 100.0 * inkSum / float64(w*h)
-}
-
-// MeasureInkCoverageGray returns approximate ink density percentage [0..100].
-func MeasureInkCoverageGray(data []uint8) float64 {
-	if len(data) == 0 {
-		return 0
-	}
-	inkSum := 0.0
-	for _, v := range data {
-		if v < 245 {
-			inkSum += (255.0 - float64(v)) / 255.0
-		}
-	}
-	return 100.0 * inkSum / float64(len(data))
-}
-
-var _ = sort.Ints

@@ -90,7 +90,7 @@ func (c *Client) callCloudflareImageModel(ctx context.Context, modelName string,
 	writer := multipart.NewWriter(&body)
 
 	fields := map[string]string{
-		"prompt": promptForOptions(opts),
+		"prompt": cloudflarePromptForOptions(opts),
 		"width":  strconv.Itoa(width),
 		"height": strconv.Itoa(height),
 	}
@@ -155,6 +155,9 @@ func (c *Client) callCloudflareImageModel(ctx context.Context, modelName string,
 		if err != nil {
 			return nil, err
 		}
+		if opts.Task == TaskExtractTattoo {
+			img = cleanAIWhitePaperHalo(img)
+		}
 		ib := img.Bounds()
 		log.Printf("[AI:cloudflare] ok model=%s dims=%dx%d (%dms)", modelName, ib.Dx(), ib.Dy(), elapsedMs)
 		return img, nil
@@ -195,6 +198,9 @@ func (c *Client) callCloudflareImageModel(ctx context.Context, modelName string,
 	img, err := decodeAndCapBase64Image(b64)
 	if err != nil {
 		return nil, err
+	}
+	if opts.Task == TaskExtractTattoo {
+		img = cleanAIWhitePaperHalo(img)
 	}
 	ib := img.Bounds()
 	log.Printf("[AI:cloudflare] ok model=%s dims=%dx%d (%dms)", modelName, ib.Dx(), ib.Dy(), elapsedMs)

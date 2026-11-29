@@ -192,3 +192,22 @@ func TestStudioModesDistinctAndFaithful(t *testing.T) {
 			resShadingLow.InkCoveragePct, resShadingHigh.InkCoveragePct)
 	}
 }
+
+func TestDashContourChainsWorksOn45DegreeDiagonal(t *testing.T) {
+	w, h := 64, 64
+	diag := make([]uint8, w*h)
+	// Exact 45-degree diagonal (x + y == 63) where old (x+y)%6 failed completely.
+	for i := 8; i < 56; i++ {
+		diag[i*w+(63-i)] = 1
+	}
+	dashed := dashContourChains(diag, w, h, 4, 3)
+	ones := 0
+	for _, v := range dashed {
+		if v != 0 {
+			ones++
+		}
+	}
+	if ones < 20 || ones >= 48 {
+		t.Fatalf("expected balanced curved dashes along 45-deg diagonal (20..47 px), got %d of 48", ones)
+	}
+}

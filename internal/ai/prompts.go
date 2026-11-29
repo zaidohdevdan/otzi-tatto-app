@@ -11,18 +11,24 @@ const (
 const tattooExtractionPrompt = `Transform ONLY the single primary tattooed design into a clean 2D tattoo thermal transfer stencil (pure #000000 black ink lines on pure solid #FFFFFF white background).
 Rules:
 1. If the photo shows a full body, distant scenery, or multiple tattoos, extract ONLY the primary / largest focal tattoo and completely remove 100% of skin, warm/orange skin glare, pores, hair, clothing, room objects, wall murals/drawings in the background, secondary distant tattoos, and screenshot UI overlays.
-2. Convert ALL shading, color fills, watercolor splashes, and gradients into pure linework: crisp delimited outer contours and clean internal boundaries (e.g., colored shapes become crisp open outlines).
-3. Represent realistic depth/shadows ONLY using delicate micro-stippling (fine dotwork) and light guide lines — ZERO solid black/gray blocks, ZERO dark smudges.
-4. Unwrap gentle arm/leg/hip curvature so the stencil reads flat front-on with 100% original anatomical and motif proportions.
-5. Output ONLY the clean isolated tattoo stencil centered on pure #FFFFFF white, ready for thermal stencil paper.`
+2. NEVER trace or draw the outline of the human body, hip, thigh, arm, limb edge, skin shadow edge, or clothing folds — only the actual tattoo ink itself may appear on the white background.
+3. Convert ALL shading, color fills, watercolor splashes, and gradients into pure linework: crisp delimited outer contours and clean internal boundaries (e.g., colored shapes become crisp open outlines).
+4. Represent realistic depth/shadows ONLY using delicate micro-stippling (fine dotwork) and light guide lines — ZERO solid black/gray blocks, ZERO dark smudges.
+5. Unwrap gentle arm/leg/hip curvature so the stencil reads flat front-on with 100% original anatomical and motif proportions.
+6. Output ONLY the clean isolated tattoo stencil centered on pure #FFFFFF white, ready for thermal stencil paper.`
 
 const tattooExtractionPromptHD = `PRO STUDIO THERMAL STENCIL MASTER: Redraw ONLY the single primary tattooed design as an ultra-crisp 2D tattoo stencil master in pure #000000 black ink on pure #FFFFFF white background.
 Rules:
 1. If the photo shows a full body or multiple tattoos, isolate ONLY the primary focal tattoo and erase 100% of human skin, warm/orange lighting shadows, limb contours, hair, clothing, background scenery, wall art/sketches, secondary distant tattoos, and any UI overlays.
-2. Output razor-sharp, unbroken outer outlines and fine internal linework — NO gray washes, NO solid color fills, NO watercolor blobs, NO gradient blocks; render colored motifs as clean hollow outlines.
-3. Map realistic shadows and volume ONLY with fine hand-drawn micro-stippling (delicate dotwork) and subtle structural contour lines so the tattoo artist has an exact stencil guide.
-4. Gently flatten cylindrical limb/body foreshortening into an undistorted 2D layout preserving 100% original pose, facial features, petals, filigree, and fine details.
-5. Pure #FFFFFF white paper background only — zero halos, zero gray haze, zero borders.`
+2. NEVER trace or draw the outline of the human body, hip, thigh, arm, limb edge, skin shadow edge, or clothing folds — only the actual tattoo ink itself may appear on the white background.
+3. Output razor-sharp, unbroken outer outlines and fine internal linework — NO gray washes, NO solid color fills, NO watercolor blobs, NO gradient blocks; render colored motifs as clean hollow outlines.
+4. Map realistic shadows and volume ONLY with fine hand-drawn micro-stippling (delicate dotwork) and subtle structural contour lines so the tattoo artist has an exact stencil guide.
+5. Gently flatten cylindrical limb/body foreshortening into an undistorted 2D layout preserving 100% original pose, facial features, petals, filigree, and fine details.
+6. Pure #FFFFFF white paper background only — zero halos, zero gray haze, zero borders.`
+
+const cloudflareExtractionPrompt = `From image 0, create a flat 2D black-and-white tattoo flash stencil sheet containing ONLY the inked tattoo artwork itself, centered on pure solid #FFFFFF white paper. Copy strictly the tattooed design (every facial feature, petal, stripe, whisker, and ornamental swirl) floating freely in empty white space. Completely remove the person, skin, body silhouette, hip or limb edge, dark clothing, fabric folds, hands, and room background—NEVER draw or trace any outline of the body, leg, hip, arm, or clothes. Render razor-sharp uniform fine #000000 black ink contours with delicate micro-dotwork stipple guides only inside the tattoo's own shaded areas, pure #FFFFFF white background, zero gray washes, zero solid black blocks.`
+
+const cloudflareExtractionPromptHD = `PRO TATTOO STENCIL SHEET from image 0: isolate ONLY the inked tattoo motif itself onto pure solid #FFFFFF white paper, centered and flattened into a clean front-on 2D flash drawing. Preserve every fine detail of the tattoo artwork (eyes, whiskers, fur strokes, petals, filigree scrolls) with ultra-crisp delicate #000000 black fine-line outlines and subtle hand-stippled dotwork shading strictly inside the tattoo's shaded regions. Erase 100% of the human body, skin texture, orange lighting, limb/hip/thigh silhouette contours, black clothing, fabric creases, and room surroundings—leave pure empty #FFFFFF white everywhere outside the tattoo ink with ZERO body contour lines and ZERO garment lines.`
 
 const tattooSemanticVisionPrompt = `Detect ONLY the single primary/largest focal tattoo on skin in [ymin,xmin,ymax,xmax] integers in [0,1000]:
 - "tattoo_box": tightest box around ALL ink of the single primary tattoo (do NOT include wall paintings, background art, or smaller distant limb tattoos).
@@ -70,6 +76,10 @@ Rules:
 2. Preserve micro-details, delicate linework, shading gradients, and true color/gray values of the tattoo design intact against pure #FFFFFF.
 3. Crisp, halo-free foreground edges on pure #FFFFFF paper.`
 
+const cloudflareRemoveBgPrompt = `From image 0, isolate ONLY the foreground tattoo artwork itself onto a pure solid #FFFFFF white background. Remove 100% of the room background, walls, dark clothing, fabric folds, hands, and body/limb contour edges outside the tattoo design—NEVER draw clothing or body outlines outside the artwork. Preserve the original tattoo shading, linework, tonal depth, and colors cleanly with crisp halo-free edges on pure #FFFFFF.`
+
+const cloudflareRemoveBgPromptHD = `PRO BACKGROUND REMOVAL from image 0: cleanly isolate ONLY the primary tattoo artwork onto a pure solid #FFFFFF white background. Erase 100% of surrounding scenery, dark clothing, fabric creases, hand/body/limb edge silhouettes, and ambient shadows outside the tattoo ink—never draw garment or body outlines. Preserve fine linework, smooth shading transitions, and true colors of the foreground artwork against crisp #FFFFFF.`
+
 func promptForOptions(opts ExtractOptions) string {
 	if opts.Task == TaskRemoveBackground {
 		if opts.HD {
@@ -81,4 +91,17 @@ func promptForOptions(opts ExtractOptions) string {
 		return tattooExtractionPromptHD
 	}
 	return tattooExtractionPrompt
+}
+
+func cloudflarePromptForOptions(opts ExtractOptions) string {
+	if opts.Task == TaskRemoveBackground {
+		if opts.HD {
+			return cloudflareRemoveBgPromptHD
+		}
+		return cloudflareRemoveBgPrompt
+	}
+	if opts.HD {
+		return cloudflareExtractionPromptHD
+	}
+	return cloudflareExtractionPrompt
 }

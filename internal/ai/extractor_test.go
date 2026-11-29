@@ -1251,7 +1251,7 @@ func TestExtractCloudflareMultipartAndGemini429Fallback(t *testing.T) {
 	if gotAuth != "Bearer cf_tok" || gotW != "576" || gotH != "768" {
 		t.Fatalf("unexpected headers/dims auth=%q dims=%sx%s", gotAuth, gotW, gotH)
 	}
-	if !strings.Contains(gotPrompt, "primary tattooed design") || gotInputW > 512 || gotInputH > 512 {
+	if !strings.Contains(gotPrompt, "image 0") || !strings.Contains(gotPrompt, "NEVER draw or trace") || gotInputW > 512 || gotInputH > 512 {
 		t.Fatalf("unexpected prompt/input caps prompt=%q input=%dx%d", gotPrompt, gotInputW, gotInputH)
 	}
 
@@ -1290,5 +1290,51 @@ func TestExtractCloudflareMultipartAndGemini429Fallback(t *testing.T) {
 	imgFB, provFB, err := hybridClient.(HDTattooExtractor).ExtractTattooWithOptions(context.Background(), makeVisionSceneImage(200, 200), ExtractOptions{Task: TaskExtractTattoo})
 	if err != nil || imgFB == nil || provFB != "cloudflare" {
 		t.Fatalf("expected Gemini 429 to cascade to cloudflare, got img=%v prov=%q err=%v", imgFB, provFB, err)
+	}
+}
+
+func TestCloudflarePromptsAndWhitePaperHaloCleanup(t *testing.T) {
+	pStd := cloudflarePromptForOptions(ExtractOptions{Task: TaskExtractTattoo, HD: false})
+	pHD := cloudflarePromptForOptions(ExtractOptions{Task: TaskExtractTattoo, HD: true})
+	pBg := cloudflarePromptForOptions(ExtractOptions{Task: TaskRemoveBackground, HD: true})
+	for _, tc := range []struct {
+		name, got, must string
+	}{
+		{"cf_std_ref", pStd, "image 0"},
+		{"cf_std_no_body", pStd, "NEVER draw or trace"},
+		{"cf_hd_no_garment", pHD, "ZERO body contour lines and ZERO garment lines"},
+		{"cf_bg_ref", pBg, "BACKGROUND REMOVAL from image 0"},
+	} {
+		if !strings.Contains(tc.got, tc.must) {
+			t.Fatalf("%s: expected prompt to contain %q, got %q", tc.name, tc.must, tc.got)
+		}
+	}
+
+	// Build a white-paper image with off-white JPEG ringing (244), an isolated wisp (236),
+	// a crisp dark line (20), and an isolated stipple dot (60).
+	src := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{R: 245, G: 245, B: 244, A: 255})
+		}
+	}
+	src.SetNRGBA(10, 10, color.NRGBA{R: 236, G: 236, B: 236, A: 255})
+	for x := 6; x <= 24; x++ {
+		src.SetNRGBA(x, 16, color.NRGBA{R: 20, G: 20, B: 20, A: 255})
+	}
+	src.SetNRGBA(20, 8, color.NRGBA{R: 60, G: 60, B: 60, A: 255})
+
+	cleaned := cleanAIWhitePaperHalo(src)
+	if bg := color.NRGBAModel.Convert(cleaned.At(2, 2)).(color.NRGBA); bg.R != 255 || bg.G != 255 || bg.B != 255 {
+		t.Fatalf("expected off-white paper ringing snapped to 255, got %+v", bg)
+	}
+	if wisp := color.NRGBAModel.Convert(cleaned.At(10, 10)).(color.NRGBA); wisp.R != 255 {
+		t.Fatalf("expected isolated bright wisp cleaned to 255, got %+v", wisp)
+	}
+	if line := color.NRGBAModel.Convert(cleaned.At(15, 16)).(color.NRGBA); line.R != 20 {
+		t.Fatalf("expected crisp ink line preserved at 20, got %+v", line)
+	}
+	if dot := color.NRGBAModel.Convert(cleaned.At(20, 8)).(color.NRGBA); dot.R != 60 {
+		t.Fatalf("expected isolated stipple dot preserved at 60, got %+v", dot)
 	}
 }

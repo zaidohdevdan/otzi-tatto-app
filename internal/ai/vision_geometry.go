@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/color"
 	_ "image/gif"
 	"image/jpeg"
 	"image/png"
@@ -178,4 +179,104 @@ func decodeAndCapBase64Image(b64 string) (image.Image, error) {
 		return nil, ErrInvalidAIImage
 	}
 	return decodeAndCapRawImage(raw)
+}
+
+func cleanAIWhitePaperHalo(src image.Image) image.Image {
+	if src == nil {
+		return nil
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w < 4 || h < 4 {
+		return src
+	}
+
+	isNearWhite := func(c color.NRGBA, floor uint8) bool {
+		return c.R >= floor && c.G >= floor && c.B >= floor
+	}
+
+	whiteBorder, totalBorder := 0, 0
+	for x := 0; x < w; x += 2 {
+		totalBorder += 2
+		if isNearWhite(color.NRGBAModel.Convert(src.At(b.Min.X+x, b.Min.Y)).(color.NRGBA), 235) {
+			whiteBorder++
+		}
+		if isNearWhite(color.NRGBAModel.Convert(src.At(b.Min.X+x, b.Min.Y+h-1)).(color.NRGBA), 235) {
+			whiteBorder++
+		}
+	}
+	for y := 0; y < h; y += 2 {
+		totalBorder += 2
+		if isNearWhite(color.NRGBAModel.Convert(src.At(b.Min.X, b.Min.Y+y)).(color.NRGBA), 235) {
+			whiteBorder++
+		}
+		if isNearWhite(color.NRGBAModel.Convert(src.At(b.Min.X+w-1, b.Min.Y+y)).(color.NRGBA), 235) {
+			whiteBorder++
+		}
+	}
+	if totalBorder == 0 || float64(whiteBorder)/float64(totalBorder) < 0.55 {
+		return src
+	}
+
+	buf := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := color.NRGBAModel.Convert(src.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
+			c.A = 255
+			buf.SetNRGBA(x, y, c)
+		}
+	}
+
+	minCh := func(c color.NRGBA) uint8 {
+		m := c.R
+		if c.G < m {
+			m = c.G
+		}
+		if c.B < m {
+			m = c.B
+		}
+		return m
+	}
+	maxCh := func(c color.NRGBA) uint8 {
+		m := c.R
+		if c.G > m {
+			m = c.G
+		}
+		if c.B > m {
+			m = c.B
+		}
+		return m
+	}
+
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	copy(dst.Pix, buf.Pix)
+
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := buf.NRGBAAt(x, y)
+			lo := minCh(c)
+			hi := maxCh(c)
+			if lo >= 242 && int(hi-lo) <= 14 {
+				dst.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+				continue
+			}
+			if lo >= 230 && int(hi-lo) <= 12 {
+				neighborsBright := true
+				for _, d := range [4][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}} {
+					nx, ny := x+d[0], y+d[1]
+					if nx < 0 || nx >= w || ny < 0 || ny >= h {
+						continue
+					}
+					if minCh(buf.NRGBAAt(nx, ny)) < 220 {
+						neighborsBright = false
+						break
+					}
+				}
+				if neighborsBright {
+					dst.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+				}
+			}
+		}
+	}
+	return dst
 }

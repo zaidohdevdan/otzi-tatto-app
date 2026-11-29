@@ -529,34 +529,51 @@ func ExtractFlowLines(src *GrayBuffer, thresholdOffset int) []uint8 {
 // with the baseline structural FDoG pass (petals, scroll contours, bold strokes) without
 // shifting bold-edge medial axes during thinning.
 func ExtractMultiscaleFlowLines(src *GrayBuffer, thresholdOffset int) []uint8 {
+	structLines, fineLines := extractMultiscaleSplit(src, thresholdOffset)
+	if len(structLines) == 0 {
+		return structLines
+	}
+	w, h := src.Width, src.Height
+	out := make([]uint8, len(structLines))
+	for i := range out {
+		if structLines[i] != 0 || fineLines[i] != 0 {
+			out[i] = 1
+		}
+	}
+	CloseMicroGaps(out, w, h)
+	ThinZhangSuen(out, w, h)
+	return out
+}
+
+func extractMultiscaleSplit(src *GrayBuffer, thresholdOffset int) (structural []uint8, fineOnly []uint8) {
 	if src == nil || src.Width < 3 || src.Height < 3 {
 		if src == nil {
-			return nil
+			return nil, nil
 		}
-		return make([]uint8, src.Width*src.Height)
+		n := src.Width * src.Height
+		return make([]uint8, n), make([]uint8, n)
 	}
 	w, h := src.Width, src.Height
 	n := w * h
 
 	flowStruct := ComputeFlowField(src, 2.0)
-	structural := BinarizeFDoG(src, flowStruct, thresholdOffset)
+	structural = BinarizeFDoG(src, flowStruct, thresholdOffset)
 	CloseMicroGaps(structural, w, h)
 	ThinZhangSuen(structural, w, h)
 
 	flowFine := ComputeFlowField(src, 1.3)
-	fine := binarizeFDoGParams(src, flowFine, thresholdOffset-4, 0.75, 1.35, 0.986, 3, 4, 2.2)
+	fine := binarizeFDoGParams(src, flowFine, thresholdOffset-4, 0.70, 1.30, 0.986, 3, 4, 2.2)
 	CloseMicroGaps(fine, w, h)
 	ThinZhangSuen(fine, w, h)
 
 	nearStruct := ThickenSkeleton(structural, w, h, 3)
-	out := make([]uint8, n)
-	copy(out, structural)
+	fineOnly = make([]uint8, n)
 	for i := 0; i < n; i++ {
-		if nearStruct[i] == 0 && fine[i] != 0 && flowFine.Coherence[i] >= 0.35 {
-			out[i] = 1
+		if nearStruct[i] == 0 && fine[i] != 0 && flowFine.Coherence[i] >= 0.32 {
+			fineOnly[i] = 1
 		}
 	}
-	return out
+	return structural, fineOnly
 }
 
 // HollowSolidMasses removes interior ink pixels whose Chebyshev distance to the
