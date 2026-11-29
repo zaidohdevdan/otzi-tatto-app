@@ -160,7 +160,17 @@ func main() {
 		proxiesInfo = trustedProxies
 	}
 	hasGeminiKey := os.Getenv("OTZI_GEMINI_API_KEY") != "" || os.Getenv("GEMINI_API_KEY") != ""
+	hasCloudflareKey := (os.Getenv("OTZI_CLOUDFLARE_ACCOUNT_ID") != "" || os.Getenv("CLOUDFLARE_ACCOUNT_ID") != "") &&
+		(os.Getenv("OTZI_CLOUDFLARE_API_TOKEN") != "" || os.Getenv("CLOUDFLARE_API_TOKEN") != "")
 	hasQwenKey := os.Getenv("OTZI_DASHSCOPE_API_KEY") != "" || os.Getenv("DASHSCOPE_API_KEY") != ""
+	cfImageModel := strings.TrimSpace(os.Getenv("OTZI_CLOUDFLARE_IMAGE_MODEL"))
+	if cfImageModel == "" {
+		cfImageModel = "@cf/black-forest-labs/flux-2-klein-4b"
+	}
+	cfProModel := strings.TrimSpace(os.Getenv("OTZI_CLOUDFLARE_PRO_IMAGE_MODEL"))
+	if cfProModel == "" {
+		cfProModel = "(same)"
+	}
 
 	srv := &http.Server{
 		Addr:              ":" + port,
@@ -179,7 +189,10 @@ func main() {
 		log.Printf("[SERVER] Modo           : %s", modeLabel)
 		log.Printf("[SERVER] Provedor IA    : %s", providerName)
 		log.Printf("[SERVER] Modelos Gemini : image=%s pro_image=%s vision=%s", imageModel, proImageModel, visionModel)
-		log.Printf("[SERVER] Chaves IA      : gemini=%v qwen=%v", hasGeminiKey, hasQwenKey)
+		if hasCloudflareKey || providerName == "cloudflare" {
+			log.Printf("[SERVER] Modelos CF     : image=%s pro_image=%s", cfImageModel, cfProModel)
+		}
+		log.Printf("[SERVER] Chaves IA      : gemini=%v cloudflare=%v qwen=%v", hasGeminiKey, hasCloudflareKey, hasQwenKey)
 		log.Printf("[SERVER] Storage        : %s (jwt_secret_set=%v)", storageInfo, len(jwtSecret) > 0)
 		log.Printf("[SERVER] Billing Mode   : %s (ready=%v webhook_secret_set=%v)", billingSvc.Mode(), billingSvc.IsProductionReady(), billingSvc.HasWebhookSecret())
 		log.Printf("[SERVER] E-mail (SMTP)  : %s (configured=%v)", mailer.ProviderName(), mailer.IsConfigured())

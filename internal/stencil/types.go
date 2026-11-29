@@ -6,6 +6,7 @@ import "image"
 type Algorithm string
 
 const (
+	AlgorithmOriginal     Algorithm = "original"
 	AlgorithmBWRealism    Algorithm = "bw_realism"
 	AlgorithmColorRealism Algorithm = "color_realism"
 	AlgorithmStipple      Algorithm = "stipple"
@@ -19,6 +20,7 @@ const (
 type Mode string
 
 const (
+	ModeOriginal     Mode = "original"
 	ModeBWRealism    Mode = "bw_realism"
 	ModeColorRealism Mode = "color_realism"
 	ModeStipple      Mode = "stipple"

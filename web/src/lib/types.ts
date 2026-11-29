@@ -46,6 +46,7 @@ export interface PlanStatus {
 }
 
 export type StencilMode =
+  | 'original'
   | 'bw_realism'
   | 'color_realism'
   | 'stipple'

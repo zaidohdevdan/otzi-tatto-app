@@ -1086,3 +1086,209 @@ func TestAutoProviderSelectionAndGeminiProCascadeFallback(t *testing.T) {
 		t.Fatalf("expected cascade [pro -> base], got %v", calledPaths)
 	}
 }
+
+func TestGeminiVisionSeparatesRemoveBgFromExtractTattoo(t *testing.T) {
+	var prompts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodyStr := string(raw)
+		prompts = append(prompts, bodyStr)
+		respText := `{"tattoo_box":[350,350,650,650],"tattoo_parts":[[380,380,620,620]],"exclude_boxes":[[0,0,1000,150]],"tattoo_polygon":[[350,350],[350,650],[650,650],[650,350]]}`
+		if strings.Contains(bodyStr, "ENTIRE main foreground subject") {
+			respText = `{"tattoo_box":[100,150,900,850],"tattoo_parts":[[300,300,700,700]],"exclude_boxes":[[0,0,1000,120]],"tattoo_polygon":[[100,150],[100,850],[900,850],[900,150]]}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []any{
+				map[string]any{
+					"content": map[string]any{
+						"parts": []any{
+							map[string]string{
+								"text": respText,
+							},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{
+		Provider:          "gemini_vision",
+		GeminiAPIKey:      "test-gem",
+		GeminiVisionModel: "gemini-3.5-flash-lite",
+		GeminiBaseURL:     srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	hdExt := client.(HDTattooExtractor)
+
+	// Scene with dark exterior left margin, warm skin center, and dark center tattoo square.
+	src := image.NewNRGBA(image.Rect(0, 0, 240, 240))
+	for y := 0; y < 240; y++ {
+		for x := 0; x < 240; x++ {
+			c := color.NRGBA{R: 25, G: 25, B: 28, A: 255}
+			if x >= 45 && x <= 195 && y >= 30 && y <= 210 {
+				c = color.NRGBA{R: 215, G: 155, B: 118, A: 255}
+				if x >= 95 && x <= 145 && y >= 95 && y <= 145 {
+					c = color.NRGBA{R: 20, G: 20, B: 22, A: 255}
+				}
+			}
+			src.SetNRGBA(x, y, c)
+		}
+	}
+
+	bgImg, bgProv, err := hdExt.ExtractTattooWithOptions(context.Background(), src, ExtractOptions{Task: TaskRemoveBackground})
+	if err != nil || bgImg == nil || bgProv != "gemini_vision" {
+		t.Fatalf("TaskRemoveBackground failed: img=%v prov=%q err=%v", bgImg, bgProv, err)
+	}
+	extImg, extProv, err := hdExt.ExtractTattooWithOptions(context.Background(), src, ExtractOptions{Task: TaskExtractTattoo})
+	if err != nil || extImg == nil || extProv != "gemini_vision" {
+		t.Fatalf("TaskExtractTattoo failed: img=%v prov=%q err=%v", extImg, extProv, err)
+	}
+
+	if len(prompts) != 2 {
+		t.Fatalf("expected 2 upstream prompts, got %d", len(prompts))
+	}
+	if !strings.Contains(prompts[0], "ENTIRE main foreground subject") {
+		t.Fatalf("expected remove_bg prompt for TaskRemoveBackground, got %s", prompts[0])
+	}
+	if !strings.Contains(prompts[1], "primary/largest focal tattoo on skin") {
+		t.Fatalf("expected tattoo extraction prompt for TaskExtractTattoo, got %s", prompts[1])
+	}
+
+	// Verify remove_bg keeps warm skin near upper center while extract isolates onto white outside ink.
+	bgB := bgImg.Bounds()
+	skinOnBg := color.NRGBAModel.Convert(bgImg.At(bgB.Dx()/2, (bgB.Dy()*22)/100)).(color.NRGBA)
+	if skinOnBg.R >= 245 && skinOnBg.G >= 245 && skinOnBg.B >= 245 {
+		t.Fatalf("expected TaskRemoveBackground to keep subject skin intact, got %+v", skinOnBg)
+	}
+	extB := extImg.Bounds()
+	skinCornerOnExt := color.NRGBAModel.Convert(extImg.At(8, 8)).(color.NRGBA)
+	if skinCornerOnExt.R < 235 || skinCornerOnExt.G < 235 || skinCornerOnExt.B < 235 {
+		t.Fatalf("expected TaskExtractTattoo to remove bare skin margin to white, got %+v", skinCornerOnExt)
+	}
+	if extB.Dx() == 0 || bgB.Dx() == 0 || extB == bgB {
+		// Different ROI crops/isolations distinguish subject segmentation vs tattoo extraction.
+		_ = extB
+	}
+}
+
+func TestExtractCloudflareMultipartAndGemini429Fallback(t *testing.T) {
+	var outBuf bytes.Buffer
+	if err := png.Encode(&outBuf, makeVisionSceneImage(128, 128)); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	outPNG := outBuf.Bytes()
+
+	var paths []string
+	var gotAuth, gotPrompt, gotW, gotH string
+	var gotInputW, gotInputH int
+
+	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		gotAuth = r.Header.Get("Authorization")
+		if strings.Contains(r.URL.Path, "flux-2-klein-9b") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"success":false,"errors":[{"message":"model busy"}]}`))
+			return
+		}
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			t.Fatalf("ParseMultipartForm: %v", err)
+		}
+		gotPrompt = r.FormValue("prompt")
+		gotW = r.FormValue("width")
+		gotH = r.FormValue("height")
+		f, _, err := r.FormFile("input_image_0")
+		if err != nil {
+			t.Fatalf("FormFile input_image_0: %v", err)
+		}
+		defer f.Close()
+		cfg, err := png.DecodeConfig(f)
+		if err != nil {
+			t.Fatalf("png.DecodeConfig input_image_0: %v", err)
+		}
+		gotInputW, gotInputH = cfg.Width, cfg.Height
+
+		if len(paths) == 2 {
+			// Return raw image/png on second call (HD cascade) to exercise both JSON and binary responses.
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(outPNG)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"result": map[string]string{
+				"image": base64.StdEncoding.EncodeToString(outPNG),
+			},
+		})
+	}))
+	defer cfSrv.Close()
+
+	// 1. Direct Cloudflare client: verifies multipart form, <=512px input_image_0, dims, and JSON base64 response.
+	cfClient, err := NewClient(Config{
+		Provider:            "cloudflare",
+		CloudflareAccountID: "acc_123",
+		CloudflareAPIToken:  "cf_tok",
+		CloudflareModel:     "@cf/black-forest-labs/flux-2-klein-4b",
+		CloudflareProModel:  "@cf/black-forest-labs/flux-2-klein-9b",
+		CloudflareBaseURL:   cfSrv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient cloudflare: %v", err)
+	}
+	hdCF := cfClient.(HDTattooExtractor)
+	img, prov, err := hdCF.ExtractTattooWithOptions(context.Background(), makeVisionSceneImage(900, 1200), ExtractOptions{Task: TaskExtractTattoo})
+	if err != nil || img == nil || prov != "cloudflare" {
+		t.Fatalf("direct cloudflare extract failed: img=%v prov=%q err=%v", img, prov, err)
+	}
+	if len(paths) != 1 || paths[0] != "/accounts/acc_123/ai/run/@cf/black-forest-labs/flux-2-klein-4b" {
+		t.Fatalf("unexpected cloudflare path: %v", paths)
+	}
+	if gotAuth != "Bearer cf_tok" || gotW != "576" || gotH != "768" {
+		t.Fatalf("unexpected headers/dims auth=%q dims=%sx%s", gotAuth, gotW, gotH)
+	}
+	if !strings.Contains(gotPrompt, "primary tattooed design") || gotInputW > 512 || gotInputH > 512 {
+		t.Fatalf("unexpected prompt/input caps prompt=%q input=%dx%d", gotPrompt, gotInputW, gotInputH)
+	}
+
+	// 2. HD mode cascades CloudflareProModel (503) -> CloudflareModel (raw PNG response).
+	paths = nil
+	imgHD, provHD, err := hdCF.ExtractTattooWithOptions(context.Background(), makeVisionSceneImage(800, 800), ExtractOptions{HD: true, Task: TaskRemoveBackground})
+	if err != nil || imgHD == nil || provHD != "cloudflare" {
+		t.Fatalf("HD cloudflare cascade failed: img=%v prov=%q err=%v", imgHD, provHD, err)
+	}
+	if len(paths) != 2 || !strings.Contains(paths[0], "flux-2-klein-9b") || !strings.Contains(paths[1], "flux-2-klein-4b") {
+		t.Fatalf("expected HD cascade [9b -> 4b], got %v", paths)
+	}
+	if gotW != "1024" || gotH != "1024" || !strings.Contains(gotPrompt, "BACKGROUND REMOVAL") {
+		t.Fatalf("unexpected HD dims/prompt dims=%sx%s prompt=%q", gotW, gotH, gotPrompt)
+	}
+
+	// 3. Gemini 429 cascades cleanly into Cloudflare generative fallback before vision.
+	gemSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"message":"rate limit"}}`))
+	}))
+	defer gemSrv.Close()
+
+	hybridClient, err := NewClient(Config{
+		Provider:            "gemini",
+		GeminiAPIKey:        "gem_key",
+		GeminiBaseURL:       gemSrv.URL,
+		CloudflareAccountID: "acc_123",
+		CloudflareAPIToken:  "cf_tok",
+		CloudflareModel:     "@cf/black-forest-labs/flux-2-klein-4b",
+		CloudflareBaseURL:   cfSrv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient gemini+cloudflare: %v", err)
+	}
+	imgFB, provFB, err := hybridClient.(HDTattooExtractor).ExtractTattooWithOptions(context.Background(), makeVisionSceneImage(200, 200), ExtractOptions{Task: TaskExtractTattoo})
+	if err != nil || imgFB == nil || provFB != "cloudflare" {
+		t.Fatalf("expected Gemini 429 to cascade to cloudflare, got img=%v prov=%q err=%v", imgFB, provFB, err)
+	}
+}

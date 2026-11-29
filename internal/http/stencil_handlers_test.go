@@ -560,7 +560,7 @@ func TestStudioSixRefinementModesHTTP(t *testing.T) {
 	}
 	jobID := rec.Header().Get("X-Stencil-Job-Id")
 
-	for _, mode := range []string{"bw_realism", "color_realism", "stipple", "blackwork", "dotwork", "studio_line", "shading_map"} {
+	for _, mode := range []string{"original", "bw_realism", "color_realism", "stipple", "blackwork", "dotwork", "studio_line", "shading_map"} {
 		repReq := httptest.NewRequest(
 			http.MethodPost,
 			"/api/v1/stencil/"+jobID+"/reprocess",
@@ -882,12 +882,16 @@ func TestGlobalAIDailyCircuitBreaker(t *testing.T) {
 }
 
 type fallbackMockExtractor struct {
-	img image.Image
+	img      image.Image
+	returned string
 }
 
 func (f *fallbackMockExtractor) ProviderName() string { return "gemini" }
 
 func (f *fallbackMockExtractor) ExtractTattoo(_ context.Context, _ image.Image) (image.Image, string, error) {
+	if f.returned != "" {
+		return f.img, f.returned, nil
+	}
 	return f.img, "gemini_vision", nil
 }
 
@@ -902,7 +906,7 @@ func TestExtractAIFallbackHeaderWhenProviderDiffersFromConfigured(t *testing.T) 
 			extracted.SetNRGBA(x, y, c)
 		}
 	}
-	srv := NewServerWithExtractor(store.NewJobStore(5*time.Minute, 10), &fallbackMockExtractor{img: extracted})
+	srv := NewServerWithExtractor(store.NewJobStore(5*time.Minute, 10), &fallbackMockExtractor{img: extracted, returned: "gemini_vision"})
 	tok := mustRegisterAndSubscribe(t, srv, "fallback-hdr@otzi.test", "pro")
 
 	upBody, ct := createMultipartBody(t, "image", "arm.png", createPhotoSamplePNG(t, 280, 280), nil)
@@ -925,5 +929,30 @@ func TestExtractAIFallbackHeaderWhenProviderDiffersFromConfigured(t *testing.T) 
 	}
 	if got := aiRec.Header().Get("X-Stencil-AI-Fallback"); got != "true" {
 		t.Fatalf("expected X-Stencil-AI-Fallback=true, got %q", got)
+	}
+
+	// Generative fallback (gemini -> cloudflare) must NOT set semantic fallback warning header.
+	srvCF := NewServerWithExtractor(store.NewJobStore(5*time.Minute, 10), &fallbackMockExtractor{img: extracted, returned: "cloudflare"})
+	tokCF := mustRegisterAndSubscribe(t, srvCF, "fallback-cf@otzi.test", "pro")
+	upBodyCF, ctCF := createMultipartBody(t, "image", "arm.png", createPhotoSamplePNG(t, 280, 280), nil)
+	upReqCF := httptest.NewRequest(http.MethodPost, "/api/v1/stencil", upBodyCF)
+	upReqCF.Header.Set("Content-Type", ctCF)
+	upReqCF.Header.Set("Authorization", "Bearer "+tokCF)
+	upRecCF := httptest.NewRecorder()
+	srvCF.ServeHTTP(upRecCF, upReqCF)
+	jobIDCF := upRecCF.Header().Get("X-Stencil-Job-Id")
+
+	aiReqCF := httptest.NewRequest(http.MethodPost, "/api/v1/stencil/"+jobIDCF+"/extract-ai", nil)
+	aiReqCF.Header.Set("Authorization", "Bearer "+tokCF)
+	aiRecCF := httptest.NewRecorder()
+	srvCF.ServeHTTP(aiRecCF, aiReqCF)
+	if aiRecCF.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", aiRecCF.Code, aiRecCF.Body.String())
+	}
+	if got := aiRecCF.Header().Get("X-Stencil-AI-Provider"); got != "cloudflare" {
+		t.Fatalf("expected X-Stencil-AI-Provider=cloudflare, got %q", got)
+	}
+	if got := aiRecCF.Header().Get("X-Stencil-AI-Fallback"); got != "" {
+		t.Fatalf("expected X-Stencil-AI-Fallback empty for generative cloudflare, got %q", got)
 	}
 }

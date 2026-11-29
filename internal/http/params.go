@@ -108,6 +108,8 @@ func parseIntRaw(raw string, def int) int {
 
 func parseMode(raw string) stencil.Mode {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(stencil.ModeOriginal):
+		return stencil.ModeOriginal
 	case string(stencil.ModeBWRealism):
 		return stencil.ModeBWRealism
 	case string(stencil.ModeColorRealism):

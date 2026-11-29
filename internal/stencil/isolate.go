@@ -2208,3 +2208,113 @@ func IsolateTattooWithGuidance(src image.Image, guidance *SemanticGuidance) *ima
 	}
 	return out
 }
+
+// RemoveBackgroundWithGuidance separates ONLY the foreground subject (e.g. tattooed limb
+// or full artwork) from exterior photographic background clutter onto #FFFFFF while leaving
+// skin tone, shading, and ink inside the foreground subject intact.
+func RemoveBackgroundWithGuidance(src image.Image, guidance *SemanticGuidance) *image.NRGBA {
+	if src == nil {
+		return nil
+	}
+	rgba := CapSourceLongSide(src, MaxSourceLongSide)
+	if rgba.Bounds().Dx() < Width80mmPx {
+		rgba = ResizeArea(rgba, Width80mmPx)
+	}
+
+	b := rgba.Bounds()
+	w, h := b.Dx(), b.Dy()
+	n := w * h
+	out := image.NewNRGBA(image.Rect(0, 0, w, h))
+	fgMask := make([]bool, n)
+	bgMask := make([]bool, n)
+	inPart := make([]bool, n)
+
+	if guidance != nil {
+		for _, p := range guidance.TattooParts {
+			r := normBoxToRect(p, w, h)
+			for y := r.Min.Y; y < r.Max.Y; y++ {
+				row := y * w
+				for x := r.Min.X; x < r.Max.X; x++ {
+					inPart[row+x] = true
+				}
+			}
+		}
+	}
+
+	resolved := false
+	if guidance != nil && len(guidance.TattooPolygon) >= 3 {
+		if poly, ok := rasterizePolygonMask(guidance.TattooPolygon, w, h); ok && len(poly) == n {
+			dilated := binaryDilateDisk(poly, w, h, max(4, w/64), image.Rect(0, 0, w, h))
+			for i := 0; i < n; i++ {
+				if dilated[i] || inPart[i] {
+					fgMask[i] = true
+				}
+			}
+			resolved = true
+		}
+	}
+
+	if !resolved && guidance != nil && guidance.TattooBox != nil {
+		rawLum := ToGrayscale(rgba)
+		if isoBg, isoFg, ok := ComputeSubjectIsolationMaskGuided(rgba, rawLum, false, guidance); ok && len(isoFg) == n {
+			copy(fgMask, isoFg)
+			for i := 0; i < n; i++ {
+				if inPart[i] {
+					fgMask[i] = true
+				}
+			}
+			_ = isoBg
+			resolved = true
+		} else {
+			tr := normBoxToRect(*guidance.TattooBox, w, h)
+			for y := tr.Min.Y; y < tr.Max.Y; y++ {
+				row := y * w
+				for x := tr.Min.X; x < tr.Max.X; x++ {
+					fgMask[row+x] = true
+				}
+			}
+			for i := 0; i < n; i++ {
+				if inPart[i] {
+					fgMask[i] = true
+				}
+			}
+			resolved = true
+		}
+	}
+
+	if !resolved {
+		rawLum := ToGrayscale(rgba)
+		if _, isoFg, ok := ComputeSubjectIsolationMaskGuided(rgba, rawLum, false, nil); ok && len(isoFg) == n {
+			copy(fgMask, isoFg)
+		} else {
+			for i := 0; i < n; i++ {
+				fgMask[i] = true
+			}
+		}
+	}
+
+	if guidance != nil {
+		for _, eb := range guidance.ExcludeBoxes {
+			if ea := normBoxArea(eb); ea <= 0.001 || ea >= 0.80 {
+				continue
+			}
+			r := normBoxToRect(eb, w, h)
+			for y := r.Min.Y; y < r.Max.Y; y++ {
+				row := y * w
+				for x := r.Min.X; x < r.Max.X; x++ {
+					idx := row + x
+					if !inPart[idx] {
+						fgMask[idx] = false
+					}
+				}
+			}
+		}
+	}
+
+	for i := 0; i < n; i++ {
+		bgMask[i] = !fgMask[i]
+	}
+
+	writeColorIsolated(out, rgba, bgMask, fgMask, nil, 0)
+	return out
+}

@@ -100,7 +100,7 @@ func (s *Server) handleCreateStencil(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	planStatus := s.plans.GetStatus(subjectKey)
-	if !planStatus.Entitlements.AllowAllStyles && params.Mode != stencil.ModeStudioLine {
+	if !planStatus.Entitlements.AllowAllStyles && params.Mode != stencil.ModeStudioLine && params.Mode != stencil.ModeOriginal {
 		log.Printf("[REQ #%04d] [UPLOAD] blocked mode=%s on tier=%s", reqID, params.Mode, planStatus.Tier)
 		http.Error(w, "Este refino é exclusivo dos planos Plus e Pro.", http.StatusPaymentRequired)
 		return
@@ -176,7 +176,7 @@ func (s *Server) handleReprocessStencil(w http.ResponseWriter, r *http.Request) 
 
 	params := req.toStencilParams()
 	planStatus := s.plans.GetStatus(subjectKey)
-	if !planStatus.Entitlements.AllowAllStyles && params.Mode != stencil.ModeStudioLine {
+	if !planStatus.Entitlements.AllowAllStyles && params.Mode != stencil.ModeStudioLine && params.Mode != stencil.ModeOriginal {
 		log.Printf("[REQ #%04d] [REPROCESS] blocked mode=%s on tier=%s", reqID, params.Mode, planStatus.Tier)
 		http.Error(w, "Este refino é exclusivo dos planos Plus e Pro.", http.StatusPaymentRequired)
 		return
@@ -285,7 +285,7 @@ func (s *Server) handleAIOperation(w http.ResponseWriter, r *http.Request, force
 	started := time.Now()
 	userParams := req.toStencilParams()
 	planStatus := s.plans.GetStatus(subjectKey)
-	if !planStatus.Entitlements.AllowAllStyles && userParams.Mode != stencil.ModeStudioLine {
+	if !planStatus.Entitlements.AllowAllStyles && userParams.Mode != stencil.ModeStudioLine && userParams.Mode != stencil.ModeOriginal {
 		log.Printf("[REQ #%04d] [EXTRACT-AI] blocked mode=%s on tier=%s", reqID, userParams.Mode, planStatus.Tier)
 		http.Error(w, "Este refino é exclusivo dos planos Plus e Pro.", http.StatusPaymentRequired)
 		return
@@ -447,7 +447,8 @@ func (s *Server) handleAIOperation(w http.ResponseWriter, r *http.Request, force
 	if s.extractor != nil {
 		configuredProvider = s.extractor.ProviderName()
 	}
-	if provider != "" && configuredProvider != "" && provider != configuredProvider {
+	isSemanticFallback := provider == "gemini_vision" || provider == "qwen_vision" || provider == "deterministic"
+	if provider != "" && configuredProvider != "" && provider != configuredProvider && isSemanticFallback {
 		w.Header().Set("X-Stencil-AI-Fallback", "true")
 	}
 	writeStencilResponse(w, aiJobID, res, planStatus)

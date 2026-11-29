@@ -258,4 +258,49 @@ describe('StencilStudio darkroom workbench', () => {
       mode: 'shading_map',
     });
   });
+
+  it('supports Original colored view without threshold slider and keeps Extract Skin available after Remove Bg', () => {
+    const onExtractAI = vi.fn();
+    const onUseOriginal = vi.fn();
+
+    render(
+      <StencilStudio
+        originalUrl="blob:http://127.0.0.1/original"
+        stencil={{
+          ...STENCIL,
+          algorithm: 'original',
+          aiExtracted: false,
+          bgRemoved: true,
+          aiProvider: 'gemini',
+        }}
+        params={{ ...PARAMS, mode: 'original' }}
+        loading={false}
+        aiExtracting={false}
+        hasAiCache={false}
+        hasBgCache={true}
+        planTier="pro"
+        user={{ id: 'usr_1', name: 'Lucas', email: 'lucas@otzi.test' }}
+        error={null}
+        onChangeParams={vi.fn()}
+        onCommitThreshold={vi.fn()}
+        onExtractAI={onExtractAI}
+        onRemoveBgAI={vi.fn()}
+        onUseOriginal={onUseOriginal}
+        onOpenPaywall={vi.fn()}
+        onOpenAuth={vi.fn()}
+        onOpenSac={vi.fn()}
+        onRetake={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('ORIGINAL')).toBeInTheDocument();
+    expect(screen.getByText('Fundo removido (IA)')).toBeInTheDocument();
+    expect(screen.queryByRole('slider')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Extrair arte da pele com IA'));
+    expect(onExtractAI).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ver original' }));
+    expect(onUseOriginal).toHaveBeenCalledTimes(1);
+  });
 });

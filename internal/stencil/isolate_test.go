@@ -866,3 +866,53 @@ func TestIsolateTattooWithGuidancePreservesLitSoftGrayInkOnWarmSkinAndDropsOuter
 		t.Fatalf("expected outer corner cleared to #FFFFFF, got %+v", corner)
 	}
 }
+
+func TestRemoveBackgroundWithGuidanceKeepsSubjectSkinAndClearsExterior(t *testing.T) {
+	const w, h = 420, 560
+	rgb := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			// Exterior dark studio room background
+			r, g, b := 30.0, 28.0, 34.0
+			// Foreground warm skin limb in center (x=100..320, y=60..500)
+			if x >= 100 && x <= 320 && y >= 60 && y <= 500 {
+				r, g, b = 215.0, 152.0, 114.0
+				if math.Abs(float64(x)-210.0) <= 50 && math.Abs(float64(y)-280.0) <= 70 {
+					r, g, b = 22.0, 22.0, 25.0
+				}
+			}
+			rgb.SetNRGBA(x, y, color.NRGBA{R: clampUint8(r), G: clampUint8(g), B: clampUint8(b), A: 255})
+		}
+	}
+
+	guidance := &SemanticGuidance{
+		TattooBox: &NormalizedBox{YMin: 0.11, XMin: 0.24, YMax: 0.89, XMax: 0.76},
+		TattooPolygon: []NormalizedPoint{
+			{Y: 0.11, X: 0.24},
+			{Y: 0.11, X: 0.76},
+			{Y: 0.89, X: 0.76},
+			{Y: 0.89, X: 0.24},
+		},
+		ExcludeBoxes: []NormalizedBox{
+			{YMin: 0.0, XMin: 0.0, YMax: 1.0, XMax: 0.20},
+		},
+	}
+
+	removed := RemoveBackgroundWithGuidance(rgb, guidance)
+	if removed == nil {
+		t.Fatal("expected non-nil RemoveBackgroundWithGuidance image")
+	}
+	rb := removed.Bounds()
+
+	// Exterior room corner must become pure white #FFFFFF.
+	corner := removed.NRGBAAt(8, 8)
+	if corner.R < 245 || corner.G < 245 || corner.B < 245 {
+		t.Fatalf("expected exterior background cleared to white, got %+v", corner)
+	}
+
+	// Warm skin on limb outside tattoo ink (e.g. y=18% x=50%) must stay preserved (NOT erased like IsolateTattooWithGuidance).
+	skinPt := removed.NRGBAAt(rb.Dx()/2, (rb.Dy()*18)/100)
+	if skinPt.R >= 240 && skinPt.G >= 240 && skinPt.B >= 240 {
+		t.Fatalf("expected warm skin inside foreground subject preserved on remove_bg, got %+v", skinPt)
+	}
+}

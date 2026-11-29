@@ -142,7 +142,7 @@ describe('web stencilApi (HttpOnly cookies + CSRF)', () => {
         ok: true,
         headers: new Headers({
           'X-Stencil-Job-Id': 'job-web-1',
-          'X-Stencil-Algorithm': 'studio_line',
+          'X-Stencil-Algorithm': 'original',
           'X-Stencil-Width-Px': '576',
           'X-Stencil-Height-Px': '720',
           'X-Stencil-Ink-Pct': '14.5',
@@ -179,6 +179,7 @@ describe('web stencilApi (HttpOnly cookies + CSRF)', () => {
 
     const gen = await generateStencil(SAMPLE_IMAGE, PARAMS);
     expect(gen.jobId).toBe('job-web-1');
+    expect(gen.algorithm).toBe('original');
     expect(gen.widthPx).toBe(576);
     expect(gen.heightPx).toBe(720);
     expect(gen.inkCoveragePct).toBe(14.5);

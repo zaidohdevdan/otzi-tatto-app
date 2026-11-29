@@ -11,6 +11,8 @@ import (
 
 func renderStudioMode(cur *PreparedImage, params Params) (*Result, error) {
 	switch params.Mode {
+	case ModeOriginal:
+		return renderOriginal(cur, params)
 	case ModeColorRealism:
 		return renderColorRealism(cur, params)
 	case ModeBWRealism:
@@ -333,6 +335,79 @@ func bilateralNRGBA(src *image.NRGBA, radius int, sigmaS, sigmaR float64) *image
 		}
 	}
 	return dst
+}
+
+func renderOriginal(cur *PreparedImage, params Params) (*Result, error) {
+	w, h := cur.Width, cur.Height
+	n := w * h
+	out := image.NewNRGBA(image.Rect(0, 0, w, h))
+
+	if cur.ColorImg != nil {
+		b := cur.ColorImg.Bounds()
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				c := cur.ColorImg.NRGBAAt(b.Min.X+x, b.Min.Y+y)
+				if c.A < 32 {
+					out.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+				} else if c.A < 255 {
+					a := float64(c.A) / 255.0
+					out.SetNRGBA(x, y, color.NRGBA{
+						R: clampUint8(float64(c.R)*a + 255.0*(1.0-a)),
+						G: clampUint8(float64(c.G)*a + 255.0*(1.0-a)),
+						B: clampUint8(float64(c.B)*a + 255.0*(1.0-a)),
+						A: 255,
+					})
+				} else {
+					out.SetNRGBA(x, y, color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255})
+				}
+			}
+		}
+	} else {
+		buf := cur.BaseGray
+		if buf == nil {
+			buf = cur.Gray
+		}
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				v := buf.Data[y*w+x]
+				out.SetNRGBA(x, y, color.NRGBA{R: v, G: v, B: v, A: 255})
+			}
+		}
+	}
+
+	if params.RemoveBg && len(cur.BgMask) == n {
+		for y := 0; y < h; y++ {
+			row := y * w
+			for x := 0; x < w; x++ {
+				if cur.BgMask[row+x] {
+					out.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+				}
+			}
+		}
+	}
+
+	if params.Mirror {
+		MirrorNRGBAHorizontal(out)
+	}
+	if params.Invert {
+		InvertNRGBA(out)
+	}
+	if len(params.EraseStrokes) > 0 {
+		ApplyEraseStrokesNRGBA(out, params.EraseStrokes, params.Invert)
+	}
+
+	pngBytes, err := EncodeNRGBAPNG(out)
+	if err != nil {
+		return nil, err
+	}
+	return &Result{
+		PNGBytes:       pngBytes,
+		WidthPx:        w,
+		HeightPx:       h,
+		Algorithm:      AlgorithmOriginal,
+		SourceKind:     cur.Kind,
+		InkCoveragePct: MeasureInkCoverageNRGBA(out),
+	}, nil
 }
 
 func renderColorRealism(cur *PreparedImage, params Params) (*Result, error) {

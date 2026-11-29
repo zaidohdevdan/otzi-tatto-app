@@ -55,6 +55,7 @@ func TestStudioModesDistinctAndFaithful(t *testing.T) {
 		mode Mode
 		algo Algorithm
 	}{
+		{ModeOriginal, AlgorithmOriginal},
 		{ModeColorRealism, AlgorithmColorRealism},
 		{ModeBWRealism, AlgorithmBWRealism},
 		{ModeBlackwork, AlgorithmBlackwork},
@@ -95,11 +96,11 @@ func TestStudioModesDistinctAndFaithful(t *testing.T) {
 
 		// Verify mode-specific visual characteristics.
 		switch tc.mode {
-		case ModeColorRealism:
+		case ModeOriginal, ModeColorRealism:
 			// Upper crimson quadrant must preserve rich red chromaticity (R > G + 60).
 			px := color.NRGBAModel.Convert(decoded.At(Width80mmPx/4+60, (decoded.Bounds().Dy()*3)/10)).(color.NRGBA)
 			if int(px.R)-int(px.G) < 60 {
-				t.Fatalf("color_realism expected saturated red preserved, got %+v", px)
+				t.Fatalf("%s expected saturated red preserved, got %+v", tc.mode, px)
 			}
 		case ModeBWRealism:
 			// Must be neutral grayscale with > 15 distinct tonal steps.

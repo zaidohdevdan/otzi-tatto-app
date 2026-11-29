@@ -20,6 +20,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -37,6 +38,9 @@ const (
 	defaultGeminiVisionModel    = "gemini-3.5-flash-lite"
 	defaultDashScopeBaseURL     = "https://dashscope-intl.aliyuncs.com"
 	defaultDashScopeVisionModel = "qwen3.8-flash"
+	defaultCloudflareBaseURL    = "https://api.cloudflare.com/client/v4"
+	defaultCloudflareImageModel = "@cf/black-forest-labs/flux-2-klein-4b"
+	maxCloudflareInputSide      = 512
 	maxUpstreamSourceLong       = 1024
 	maxUpstreamSourceLongHD     = 1600
 	maxVisionSourceLong         = 768
@@ -93,6 +97,23 @@ const (
 	TaskRemoveBackground ExtractTask = "remove_bg"
 )
 
+const removeBgSemanticVisionPrompt = `Segment ONLY the background clutter to remove, keeping the ENTIRE main foreground subject (e.g., tattooed limb, body silhouette, or artwork sheet) intact in [ymin,xmin,ymax,xmax] integers in [0,1000]:
+- "tattoo_box": tightest box enclosing the foreground subject (including the limb/surface carrying the tattoo or full artwork).
+- "tattoo_parts": 4-10 boxes inside the foreground subject to preserve.
+- "exclude_boxes": boxes covering ONLY exterior background clutter (walls, furniture, objects, room background, UI frames) outside the foreground subject.
+- "tattoo_polygon": 20-36 clockwise [y,x] vertices hugging the outer silhouette of the ENTIRE foreground subject.
+JSON only: {"tattoo_box":[y0,x0,y1,x1],"tattoo_parts":[[y0,x0,y1,x1],...],"exclude_boxes":[[y0,x0,y1,x1],...],"tattoo_polygon":[[y,x],...]}`
+
+const removeBgSemanticVisionPromptHD = `HIGH-PRECISION BACKGROUND SEGMENTATION: Preserve the ENTIRE primary foreground subject (e.g., tattooed limb/body area or artwork sheet) and outline only exterior background clutter in [0,1000]:
+- "tattoo_box": tightest box enclosing the entire main foreground subject.
+- "tattoo_parts": 6-14 tight boxes anchored on the foreground subject.
+- "exclude_boxes": boxes covering ONLY background scenery (walls, room objects, sky, furniture, studio floor, screenshot overlays) outside the subject.
+- "tattoo_polygon": 28-48 clockwise [y,x] vertices hugging the outer edge of the foreground subject.
+JSON only: {"tattoo_box":[y0,x0,y1,x1],"tattoo_parts":[[y0,x0,y1,x1],...],"exclude_boxes":[[y0,x0,y1,x1],...],"tattoo_polygon":[[y,x],...]}`
+
+const removeBgBoxVisionPrompt = `Locate ONLY the main foreground subject (including the tattooed limb or artwork sheet) in [0,1000], excluding room background clutter.
+JSON only: {"tattoo_box":{"xmin":0,"ymin":0,"xmax":1000,"ymax":1000}}`
+
 const removeBgPrompt = `Isolate ONLY the main tattoo design or illustration foreground onto a pure solid #FFFFFF white background.
 Rules:
 1. Remove 100% of the surrounding photographic background (walls, studio table, clothing, hand, arm/leg skin edges, background objects, UI frames, and ambient shadows).
@@ -141,6 +162,11 @@ type Config struct {
 	DashScopeAPIKey      string
 	DashScopeVisionModel string
 	DashScopeBaseURL     string
+	CloudflareAccountID  string
+	CloudflareAPIToken   string
+	CloudflareModel      string
+	CloudflareProModel   string
+	CloudflareBaseURL    string
 	HTTPClient           *http.Client
 }
 
@@ -271,6 +297,11 @@ func NewFromEnv() TattooExtractor {
 		DashScopeAPIKey:      firstEnv("OTZI_DASHSCOPE_API_KEY", "DASHSCOPE_API_KEY"),
 		DashScopeVisionModel: firstEnv("OTZI_DASHSCOPE_VISION_MODEL", "DASHSCOPE_VISION_MODEL"),
 		DashScopeBaseURL:     firstEnv("OTZI_DASHSCOPE_BASE_URL", "DASHSCOPE_BASE_URL"),
+		CloudflareAccountID:  firstEnv("OTZI_CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ACCOUNT_ID"),
+		CloudflareAPIToken:   firstEnv("OTZI_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_TOKEN"),
+		CloudflareModel:      firstEnv("OTZI_CLOUDFLARE_IMAGE_MODEL", "CLOUDFLARE_IMAGE_MODEL"),
+		CloudflareProModel:   firstEnv("OTZI_CLOUDFLARE_PRO_IMAGE_MODEL", "CLOUDFLARE_PRO_IMAGE_MODEL"),
+		CloudflareBaseURL:    firstEnv("OTZI_CLOUDFLARE_BASE_URL", "CLOUDFLARE_BASE_URL"),
 		OpenRouterAPIKey:     firstEnv("OTZI_OPENROUTER_API_KEY", "OPENROUTER_API_KEY"),
 		OpenRouterModel:      firstEnv("OTZI_OPENROUTER_IMAGE_MODEL", "OPENROUTER_IMAGE_MODEL"),
 		OpenRouterBaseURL:    firstEnv("OTZI_OPENROUTER_BASE_URL", "OPENROUTER_BASE_URL"),
@@ -290,6 +321,9 @@ func NewClient(cfg Config) (TattooExtractor, error) {
 	cfg.Provider = strings.ToLower(strings.TrimSpace(cfg.Provider))
 	if cfg.Provider == "dashscope_vision" {
 		cfg.Provider = "qwen_vision"
+	}
+	if cfg.Provider == "cf" || cfg.Provider == "cloudflare_ai" {
+		cfg.Provider = "cloudflare"
 	}
 	cfg.OpenAIAPIKey = strings.TrimSpace(cfg.OpenAIAPIKey)
 	cfg.OpenAIModel = strings.TrimSpace(cfg.OpenAIModel)
@@ -312,6 +346,12 @@ func NewClient(cfg Config) (TattooExtractor, error) {
 	cfg.DashScopeBaseURL = strings.TrimSuffix(cfg.DashScopeBaseURL, "/compatible-mode/v1")
 	cfg.DashScopeBaseURL = strings.TrimSuffix(cfg.DashScopeBaseURL, "/compatible-mode")
 
+	cfg.CloudflareAccountID = strings.TrimSpace(cfg.CloudflareAccountID)
+	cfg.CloudflareAPIToken = strings.TrimSpace(cfg.CloudflareAPIToken)
+	cfg.CloudflareModel = strings.TrimSpace(cfg.CloudflareModel)
+	cfg.CloudflareProModel = strings.TrimSpace(cfg.CloudflareProModel)
+	cfg.CloudflareBaseURL = strings.TrimRight(strings.TrimSpace(cfg.CloudflareBaseURL), "/")
+
 	if cfg.OpenAIModel == "" {
 		cfg.OpenAIModel = defaultOpenAIModel
 	}
@@ -333,11 +373,19 @@ func NewClient(cfg Config) (TattooExtractor, error) {
 	if cfg.DashScopeBaseURL == "" {
 		cfg.DashScopeBaseURL = defaultDashScopeBaseURL
 	}
+	if cfg.CloudflareModel == "" {
+		cfg.CloudflareModel = defaultCloudflareImageModel
+	}
+	if cfg.CloudflareBaseURL == "" {
+		cfg.CloudflareBaseURL = defaultCloudflareBaseURL
+	}
 
 	if cfg.Provider == "" || cfg.Provider == "auto" {
 		switch {
 		case cfg.GeminiAPIKey != "":
 			cfg.Provider = "gemini"
+		case cfg.CloudflareAccountID != "" && cfg.CloudflareAPIToken != "":
+			cfg.Provider = "cloudflare"
 		case cfg.DashScopeAPIKey != "":
 			cfg.Provider = "qwen_vision"
 		case cfg.OpenRouterAPIKey != "":
@@ -384,6 +432,10 @@ func NewClient(cfg Config) (TattooExtractor, error) {
 		}
 	case "gemini", "gemini_vision":
 		if cfg.GeminiAPIKey == "" {
+			return nil, ErrNotConfigured
+		}
+	case "cloudflare":
+		if cfg.CloudflareAccountID == "" || cfg.CloudflareAPIToken == "" {
 			return nil, ErrNotConfigured
 		}
 	case "qwen_vision":
@@ -454,27 +506,53 @@ func (c *Client) ExtractTattooWithOptions(ctx context.Context, src image.Image, 
 		}
 		img, provider, err := c.extractGemini(ctx, pngBytes, opts)
 		if errors.Is(err, ErrRateLimited) || errors.Is(err, ErrInvalidAIImage) {
+			if c.cfg.CloudflareAccountID != "" && c.cfg.CloudflareAPIToken != "" {
+				log.Printf("[AI] fallback from=gemini to=cloudflare reason=%v", err)
+				imgCF, provCF, errCF := c.extractCloudflare(ctx, src, opts)
+				if errCF == nil {
+					return imgCF, provCF, nil
+				}
+				log.Printf("[AI] cloudflare fallback failed (%v), continuing to vision", errCF)
+			}
 			log.Printf("[AI] fallback from=gemini to=gemini_vision reason=%v", err)
-			img2, prov2, err2 := c.extractGeminiVision(ctx, src, opts.HD)
+			img2, prov2, err2 := c.extractGeminiVision(ctx, src, opts.HD, opts.Task)
 			if err2 != nil && (errors.Is(err2, ErrRateLimited) || errors.Is(err2, ErrUpstreamFailed)) && c.cfg.DashScopeAPIKey != "" {
 				log.Printf("[AI] fallback from=gemini_vision to=qwen_vision reason=%v", err2)
-				return c.extractQwenVision(ctx, src, opts.HD)
+				return c.extractQwenVision(ctx, src, opts.HD, opts.Task)
 			}
 			return img2, prov2, err2
 		}
 		return img, provider, err
+	case "cloudflare":
+		img, provider, err := c.extractCloudflare(ctx, src, opts)
+		if err != nil && (errors.Is(err, ErrRateLimited) || errors.Is(err, ErrInvalidAIImage) || errors.Is(err, ErrUpstreamFailed)) {
+			if c.cfg.GeminiAPIKey != "" {
+				log.Printf("[AI] fallback from=cloudflare to=gemini_vision reason=%v", err)
+				img2, prov2, err2 := c.extractGeminiVision(ctx, src, opts.HD, opts.Task)
+				if err2 != nil && (errors.Is(err2, ErrRateLimited) || errors.Is(err2, ErrUpstreamFailed)) && c.cfg.DashScopeAPIKey != "" {
+					log.Printf("[AI] fallback from=gemini_vision to=qwen_vision reason=%v", err2)
+					return c.extractQwenVision(ctx, src, opts.HD, opts.Task)
+				}
+				return img2, prov2, err2
+			}
+			if c.cfg.DashScopeAPIKey != "" {
+				log.Printf("[AI] fallback from=cloudflare to=qwen_vision reason=%v", err)
+				return c.extractQwenVision(ctx, src, opts.HD, opts.Task)
+			}
+		}
+		return img, provider, err
 	case "gemini_vision":
-		img, provider, err := c.extractGeminiVision(ctx, src, opts.HD)
+		img, provider, err := c.extractGeminiVision(ctx, src, opts.HD, opts.Task)
 		if err != nil && (errors.Is(err, ErrRateLimited) || errors.Is(err, ErrUpstreamFailed) || errors.Is(err, ErrUpstreamAuth)) && c.cfg.DashScopeAPIKey != "" {
 			log.Printf("[AI] fallback from=gemini_vision to=qwen_vision reason=%v", err)
-			return c.extractQwenVision(ctx, src, opts.HD)
+			return c.extractQwenVision(ctx, src, opts.HD, opts.Task)
 		}
 		return img, provider, err
 	case "qwen_vision":
-		img, provider, err := c.extractQwenVision(ctx, src, opts.HD)
+		img, provider, err := c.extractQwenVision(ctx, src, opts.HD, opts.Task)
 		if err != nil && (errors.Is(err, ErrRateLimited) || errors.Is(err, ErrUpstreamFailed) || errors.Is(err, ErrUpstreamAuth)) && c.cfg.GeminiAPIKey != "" {
 			log.Printf("[AI] fallback from=qwen_vision to=gemini_vision reason=%v", err)
-			return c.extractGeminiVision(ctx, src, opts.HD)
+			return c.extractGeminiVision(ctx, src, opts.HD, opts.Task)
 		}
 		return img, provider, err
 	case "openrouter":
@@ -522,6 +600,189 @@ func promptForOptions(opts ExtractOptions) string {
 		return tattooExtractionPromptHD
 	}
 	return tattooExtractionPrompt
+}
+
+func escapePathSegments(raw string) string {
+	parts := strings.Split(strings.TrimPrefix(raw, "/"), "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
+}
+
+func cloudflareOutputDims(src image.Image, hd bool) (int, int) {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		if hd {
+			return 1024, 1024
+		}
+		return 768, 768
+	}
+	maxTarget := 768.0
+	if hd {
+		maxTarget = 1024.0
+	}
+	long := float64(w)
+	if float64(h) > long {
+		long = float64(h)
+	}
+	scale := maxTarget / long
+	round16 := func(v float64) int {
+		r := int((v+8.0)/16.0) * 16
+		if r < 512 {
+			r = 512
+		}
+		if r > 1024 {
+			r = 1024
+		}
+		return r
+	}
+	return round16(float64(w) * scale), round16(float64(h) * scale)
+}
+
+func (c *Client) extractCloudflare(ctx context.Context, src image.Image, opts ExtractOptions) (image.Image, string, error) {
+	pngBytes, err := encodeSourcePNGWithCap(src, maxCloudflareInputSide)
+	if err != nil {
+		return nil, "cloudflare", err
+	}
+	outW, outH := cloudflareOutputDims(src, opts.HD)
+
+	models := []string{c.cfg.CloudflareModel}
+	if opts.HD && c.cfg.CloudflareProModel != "" && c.cfg.CloudflareProModel != c.cfg.CloudflareModel {
+		models = []string{c.cfg.CloudflareProModel, c.cfg.CloudflareModel}
+	}
+
+	var lastErr error
+	for idx, modelName := range models {
+		img, callErr := c.callCloudflareImageModel(ctx, modelName, pngBytes, outW, outH, opts)
+		if callErr == nil {
+			return img, "cloudflare", nil
+		}
+		lastErr = callErr
+		if idx+1 < len(models) && !errors.Is(callErr, ErrUpstreamAuth) && ctx.Err() == nil {
+			log.Printf("[AI:cloudflare] model=%s failed (%v), cascading to next model=%s", modelName, callErr, models[idx+1])
+			continue
+		}
+		break
+	}
+	return nil, "cloudflare", lastErr
+}
+
+func (c *Client) callCloudflareImageModel(ctx context.Context, modelName string, pngBytes []byte, width, height int, opts ExtractOptions) (image.Image, error) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+
+	fields := map[string]string{
+		"prompt": promptForOptions(opts),
+		"width":  strconv.Itoa(width),
+		"height": strconv.Itoa(height),
+	}
+	for k, v := range fields {
+		if err := writer.WriteField(k, v); err != nil {
+			return nil, fmt.Errorf("%w: falha ao montar formulário Cloudflare", ErrUpstreamFailed)
+		}
+	}
+
+	partHeader := make(textproto.MIMEHeader)
+	partHeader.Set("Content-Disposition", `form-data; name="input_image_0"; filename="tattoo.png"`)
+	partHeader.Set("Content-Type", "image/png")
+	part, err := writer.CreatePart(partHeader)
+	if err != nil {
+		return nil, fmt.Errorf("%w: falha ao anexar imagem Cloudflare", ErrUpstreamFailed)
+	}
+	if _, err := part.Write(pngBytes); err != nil {
+		return nil, fmt.Errorf("%w: falha ao gravar imagem Cloudflare", ErrUpstreamFailed)
+	}
+	if err := writer.Close(); err != nil {
+		return nil, fmt.Errorf("%w: falha ao finalizar requisição Cloudflare", ErrUpstreamFailed)
+	}
+
+	endpoint := fmt.Sprintf("%s/accounts/%s/ai/run/%s",
+		c.cfg.CloudflareBaseURL, url.PathEscape(c.cfg.CloudflareAccountID), escapePathSegments(modelName))
+	log.Printf("[AI:cloudflare] calling model=%s task=%s hd=%v dims=%dx%d payload_bytes=%d",
+		modelName, opts.Task, opts.HD, width, height, body.Len())
+	callStart := time.Now()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
+	if err != nil {
+		return nil, fmt.Errorf("%w: URL Cloudflare inválida", ErrUpstreamFailed)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+c.cfg.CloudflareAPIToken)
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		log.Printf("[AI:cloudflare] model=%s -> network err (%dms): %v", modelName, time.Since(callStart).Milliseconds(), err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: erro de rede com Cloudflare AI", ErrUpstreamFailed)
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamResponseBytes))
+	elapsedMs := time.Since(callStart).Milliseconds()
+	if err != nil {
+		log.Printf("[AI:cloudflare] model=%s -> HTTP %d read err (%dms): %v", modelName, resp.StatusCode, elapsedMs, err)
+		return nil, fmt.Errorf("%w: erro ao ler resposta da Cloudflare AI", ErrUpstreamFailed)
+	}
+
+	if err := mapUpstreamHTTPStatus("cloudflare", resp.StatusCode, respBytes); err != nil {
+		log.Printf("[AI:cloudflare] model=%s -> HTTP %d (%dms) err=%v", modelName, resp.StatusCode, elapsedMs, err)
+		return nil, err
+	}
+	c.usageCalls.Add(1)
+
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "image/") {
+		img, err := decodeAndCapRawImage(respBytes)
+		if err != nil {
+			return nil, err
+		}
+		ib := img.Bounds()
+		log.Printf("[AI:cloudflare] ok model=%s dims=%dx%d (%dms)", modelName, ib.Dx(), ib.Dy(), elapsedMs)
+		return img, nil
+	}
+
+	var parsed struct {
+		Success *bool `json:"success"`
+		Result  struct {
+			Image string `json:"image"`
+		} `json:"result"`
+		Image  string `json:"image"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return nil, fmt.Errorf("%w: resposta JSON inválida da Cloudflare AI", ErrUpstreamFailed)
+	}
+	if parsed.Success != nil && !*parsed.Success {
+		msg := "cloudflare request failed"
+		if len(parsed.Errors) > 0 && strings.TrimSpace(parsed.Errors[0].Message) != "" {
+			msg = strings.TrimSpace(parsed.Errors[0].Message)
+		}
+		return nil, fmt.Errorf("%w: cloudflare (%s)", ErrUpstreamFailed, msg)
+	}
+	b64 := strings.TrimSpace(parsed.Result.Image)
+	if b64 == "" {
+		b64 = strings.TrimSpace(parsed.Image)
+	}
+	if idx := strings.Index(b64, ";base64,"); idx >= 0 {
+		b64 = b64[idx+len(";base64,"):]
+	}
+	if b64 == "" {
+		log.Printf("[AI:cloudflare] model=%s -> HTTP %d (%dms) no image in response", modelName, resp.StatusCode, elapsedMs)
+		return nil, ErrInvalidAIImage
+	}
+
+	img, err := decodeAndCapBase64Image(b64)
+	if err != nil {
+		return nil, err
+	}
+	ib := img.Bounds()
+	log.Printf("[AI:cloudflare] ok model=%s dims=%dx%d (%dms)", modelName, ib.Dx(), ib.Dy(), elapsedMs)
+	return img, nil
 }
 
 func (c *Client) extractOpenAI(ctx context.Context, pngBytes []byte, opts ExtractOptions) (image.Image, string, error) {
@@ -921,7 +1182,7 @@ func parseVisionBoxEntry(raw json.RawMessage) (stencil.NormalizedBox, bool) {
 	return stencil.NormalizedBox{}, false
 }
 
-func (c *Client) extractGeminiVision(ctx context.Context, src image.Image, hd bool) (image.Image, string, error) {
+func (c *Client) extractGeminiVision(ctx context.Context, src image.Image, hd bool, task ExtractTask) (image.Image, string, error) {
 	jpgBytes, err := encodeVisionJPEG(src, maxVisionSourceLong)
 	if err != nil {
 		return nil, "gemini_vision", err
@@ -956,7 +1217,12 @@ func (c *Client) extractGeminiVision(ctx context.Context, src image.Image, hd bo
 	}
 
 	visionPrompt := tattooSemanticVisionPrompt
-	if hd {
+	if task == TaskRemoveBackground {
+		visionPrompt = removeBgSemanticVisionPrompt
+		if hd {
+			visionPrompt = removeBgSemanticVisionPromptHD
+		}
+	} else if hd {
 		visionPrompt = tattooSemanticVisionPromptHD
 	}
 
@@ -1106,15 +1372,20 @@ func (c *Client) extractGeminiVision(ctx context.Context, src image.Image, hd bo
 		}
 	}
 	guidance.TattooPolygon = toNormPolygon(vision.TattooPolygon)
-	log.Printf("[AI:gemini_vision] semantic boxes: tattoo_box=%v parts=%d excludes=%d poly_pts=%d",
-		vision.TattooBox, len(guidance.TattooParts), len(guidance.ExcludeBoxes), len(guidance.TattooPolygon))
+	log.Printf("[AI:gemini_vision] task=%s semantic boxes: tattoo_box=%v parts=%d excludes=%d poly_pts=%d",
+		task, vision.TattooBox, len(guidance.TattooParts), len(guidance.ExcludeBoxes), len(guidance.TattooPolygon))
 
-	isolated := stencil.IsolateTattooWithGuidance(src, guidance)
+	var isolated *image.NRGBA
+	if task == TaskRemoveBackground {
+		isolated = stencil.RemoveBackgroundWithGuidance(src, guidance)
+	} else {
+		isolated = stencil.IsolateTattooWithGuidance(src, guidance)
+	}
 	if isolated == nil {
 		return nil, "gemini_vision", ErrInvalidAIImage
 	}
 	ib := isolated.Bounds()
-	log.Printf("[AI:gemini_vision] isolated bounds=%dx%d", ib.Dx(), ib.Dy())
+	log.Printf("[AI:gemini_vision] task=%s isolated bounds=%dx%d", task, ib.Dx(), ib.Dy())
 	return isolated, "gemini_vision", nil
 }
 
@@ -1199,12 +1470,16 @@ type qwenVisionPayload struct {
 	ExcludeBoxes []geminiVisionBoxEntry `json:"exclude_boxes"`
 }
 
-func (c *Client) extractQwenVision(ctx context.Context, src image.Image, _ bool) (image.Image, string, error) {
+func (c *Client) extractQwenVision(ctx context.Context, src image.Image, _ bool, task ExtractTask) (image.Image, string, error) {
 	jpgBytes, err := encodeVisionJPEG(src, maxVisionSourceLong)
 	if err != nil {
 		return nil, "qwen_vision", err
 	}
 	dataURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpgBytes)
+	qwenPrompt := tattooBoxVisionPrompt
+	if task == TaskRemoveBackground {
+		qwenPrompt = removeBgBoxVisionPrompt
+	}
 
 	payload := map[string]any{
 		"model":           c.cfg.DashScopeVisionModel,
@@ -1223,7 +1498,7 @@ func (c *Client) extractQwenVision(ctx context.Context, src image.Image, _ bool)
 					},
 					map[string]any{
 						"type": "text",
-						"text": tattooBoxVisionPrompt,
+						"text": qwenPrompt,
 					},
 				},
 			},
@@ -1317,12 +1592,17 @@ func (c *Client) extractQwenVision(ctx context.Context, src image.Image, _ bool)
 		}
 	}
 
-	isolated := stencil.IsolateTattooWithGuidance(src, guidance)
+	var isolated *image.NRGBA
+	if task == TaskRemoveBackground {
+		isolated = stencil.RemoveBackgroundWithGuidance(src, guidance)
+	} else {
+		isolated = stencil.IsolateTattooWithGuidance(src, guidance)
+	}
 	if isolated == nil {
 		return nil, "qwen_vision", ErrInvalidAIImage
 	}
 	ib := isolated.Bounds()
-	log.Printf("[AI:qwen_vision] isolated bounds=%dx%d", ib.Dx(), ib.Dy())
+	log.Printf("[AI:qwen_vision] task=%s isolated bounds=%dx%d", task, ib.Dx(), ib.Dy())
 	return isolated, "qwen_vision", nil
 }
 
@@ -1412,7 +1692,7 @@ func mapUpstreamHTTPStatus(provider string, status int, body []byte) error {
 		return ErrUpstreamAuth
 	case http.StatusForbidden, http.StatusPaymentRequired:
 		lower := strings.ToLower(string(body))
-		for _, marker := range []string{"insufficient_quota", "allocationquota", "free quota", "quota", "free tier"} {
+		for _, marker := range []string{"insufficient_quota", "allocationquota", "free quota", "quota", "free tier", "neurons", "free daily"} {
 			if strings.Contains(lower, marker) {
 				return ErrRateLimited
 			}
@@ -1427,10 +1707,16 @@ func mapUpstreamHTTPStatus(provider string, status int, body []byte) error {
 			Code    any    `json:"code"`
 			Param   string `json:"param"`
 		} `json:"error"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
 	}
 	msg := ""
 	if json.Unmarshal(body, &errPayload) == nil {
 		msg = strings.TrimSpace(errPayload.Error.Message)
+		if msg == "" && len(errPayload.Errors) > 0 {
+			msg = strings.TrimSpace(errPayload.Errors[0].Message)
+		}
 	}
 	if len(msg) > 180 {
 		msg = msg[:180]
@@ -1441,13 +1727,8 @@ func mapUpstreamHTTPStatus(provider string, status int, body []byte) error {
 	return fmt.Errorf("%w: %s HTTP %d", ErrUpstreamFailed, provider, status)
 }
 
-func decodeAndCapBase64Image(b64 string) (image.Image, error) {
-	clean := strings.TrimSpace(b64)
-	if clean == "" {
-		return nil, ErrInvalidAIImage
-	}
-	raw, err := base64.StdEncoding.DecodeString(clean)
-	if err != nil || len(raw) == 0 || len(raw) > stencil.MaxImageBytes {
+func decodeAndCapRawImage(raw []byte) (image.Image, error) {
+	if len(raw) == 0 || len(raw) > stencil.MaxImageBytes {
 		return nil, ErrInvalidAIImage
 	}
 	if err := stencil.ValidateImageDimensions(raw); err != nil {
@@ -1458,6 +1739,18 @@ func decodeAndCapBase64Image(b64 string) (image.Image, error) {
 		return nil, ErrInvalidAIImage
 	}
 	return stencil.CapSourceLongSide(img, stencil.MaxSourceLongSide), nil
+}
+
+func decodeAndCapBase64Image(b64 string) (image.Image, error) {
+	clean := strings.TrimSpace(b64)
+	if clean == "" {
+		return nil, ErrInvalidAIImage
+	}
+	raw, err := base64.StdEncoding.DecodeString(clean)
+	if err != nil {
+		return nil, ErrInvalidAIImage
+	}
+	return decodeAndCapRawImage(raw)
 }
 
 // LoadDotEnv loads KEY=VALUE pairs from optional local .env files without
