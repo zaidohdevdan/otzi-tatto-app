@@ -355,7 +355,7 @@ export function HomeCapture({
               </kbd>
             </p>
             <p className="mt-0.5 text-[10.5px] text-stone-500">
-              JPG, PNG ou WebP · até 10 MB
+              JPG, PNG ou WebP · até 10 MB · com recorte antes do estúdio
             </p>
           </div>
 

@@ -86,6 +86,7 @@ export interface StencilStudioProps {
   onOpenPaywall: (reason?: string) => void;
   onOpenAuth: () => void;
   onOpenSac: () => void;
+  onOpenCrop?: () => void;
   onRetake: () => void;
 }
 
@@ -244,6 +245,7 @@ export function StencilStudio({
   onOpenPaywall,
   onOpenAuth,
   onOpenSac,
+  onOpenCrop,
   onRetake,
 }: StencilStudioProps) {
   const isDemo = planTier === 'demo' || Boolean(stencil?.locked);
@@ -571,6 +573,19 @@ export function StencilStudio({
                 )}
                 <span className="tabular-nums">{zoomed ? '1,6×' : '1×'}</span>
               </button>
+
+              {onOpenCrop ? (
+                <button
+                  type="button"
+                  disabled={loading || !stencil}
+                  onClick={onOpenCrop}
+                  aria-label="Recortar foto livremente"
+                  className="otzi-pressable otzi-hover-surface inline-flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-lg border border-white/[0.08] bg-white/[0.03] px-1.5 text-[10.5px] font-semibold text-stone-200 transition-colors disabled:opacity-45 min-[375px]:px-2.5 min-[375px]:text-[11px]"
+                >
+                  <Crop className="h-3.5 w-3.5 text-orange-400" />
+                  <span>Recortar</span>
+                </button>
+              ) : null}
             </div>
 
             {/* Paper / Carbon / Darkroom Surface Simulator */}
@@ -924,10 +939,22 @@ export function StencilStudio({
 
                 {/* Crop presets */}
                 <div className="space-y-1.5 rounded-xl border border-white/[0.08] bg-white/[0.02] p-2.5">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-300">
-                    <Crop className="h-3.5 w-3.5 text-stone-400" />
-                    Recortar
-                  </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-300">
+                      <Crop className="h-3.5 w-3.5 text-stone-400" />
+                      Recortar
+                    </span>
+                    {onOpenCrop ? (
+                      <button
+                        type="button"
+                        disabled={loading || !stencil}
+                        onClick={onOpenCrop}
+                        className="text-[11px] font-semibold text-orange-400 underline decoration-orange-500/40 underline-offset-2 hover:text-orange-300 disabled:opacity-45"
+                      >
+                        Recorte livre…
+                      </button>
+                    ) : null}
+                  </div>
                   <div className="grid grid-cols-2 gap-1.5 min-[375px]:grid-cols-4 min-[375px]:gap-1">
                     {CROP_PRESETS.map((preset) => {
                       const selected = cropsMatch(params.crop, preset.value);

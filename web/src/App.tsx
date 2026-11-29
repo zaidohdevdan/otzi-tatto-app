@@ -10,7 +10,7 @@ import { Toaster, toast } from 'sonner';
 import type { AuthMode } from '@/features/auth/AuthDrawer';
 import type { LegalDoc } from '@/features/legal/LegalDrawer';
 import { HomeCapture } from '@/features/capture/HomeCapture';
-import { prepareCapturedFile } from '@/lib/capture';
+import { cropAndRotateImageFile, prepareCapturedFile } from '@/lib/capture';
 import {
   buildSampleFile,
   STUDIO_DEMO_SAMPLES,
@@ -39,8 +39,10 @@ import {
   AppRoute,
   AuthUser,
   CapturedImage,
+  CropRect,
   PlanStatus,
   PlanTier,
+  RotateDeg,
   StencilParams,
   StencilResult,
 } from '@/lib/types';
@@ -48,6 +50,11 @@ import {
 const loadStencilStudio = () => import('@/features/studio/StencilStudio');
 const StencilStudio = lazy(() =>
   loadStencilStudio().then((m) => ({ default: m.StencilStudio }))
+);
+const ImageCropModal = lazy(() =>
+  import('@/features/capture/ImageCropModal').then((m) => ({
+    default: m.ImageCropModal,
+  }))
 );
 const AuthDrawer = lazy(() =>
   import('@/features/auth/AuthDrawer').then((m) => ({
@@ -90,6 +97,10 @@ const DEFAULT_PARAMS: StencilParams = {
 
 export function App() {
   const [route, setRoute] = useState<AppRoute>('home');
+  const [sourceImage, setSourceImage] = useState<CapturedImage | null>(null);
+  const [cropModalMounted, setCropModalMounted] = useState(false);
+  const [cropModalOpen, setCropModalOpen] = useState(false);
+  const [cropSubmitting, setCropSubmitting] = useState(false);
   const [captured, setCaptured] = useState<CapturedImage | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
@@ -374,7 +385,7 @@ export function App() {
     [captured, stencil, runInitial, setStencilSafe]
   );
 
-  const handleSelectFile = useCallback(
+  const commitCapturedFile = useCallback(
     async (
       file: File,
       initialMode: StencilParams['mode'] = DEFAULT_PARAMS.mode
@@ -388,7 +399,10 @@ export function App() {
       };
       try {
         const nextImg = await prepareCapturedFile(file);
-        if (captured?.previewUrl) {
+        if (
+          captured?.previewUrl &&
+          captured.previewUrl !== sourceImage?.previewUrl
+        ) {
           URL.revokeObjectURL(captured.previewUrl);
         }
         setCaptured(nextImg);
@@ -410,7 +424,37 @@ export function App() {
         setCapturing(false);
       }
     },
-    [captured?.previewUrl, runInitial, setStencilSafe]
+    [captured?.previewUrl, sourceImage?.previewUrl, runInitial, setStencilSafe]
+  );
+
+  const handleSelectFile = useCallback(
+    async (file: File) => {
+      setCapturing(true);
+      setCaptureError(null);
+      void loadStencilStudio();
+      try {
+        const prepared = await prepareCapturedFile(file);
+        if (
+          sourceImage?.previewUrl &&
+          sourceImage.previewUrl !== captured?.previewUrl
+        ) {
+          URL.revokeObjectURL(sourceImage.previewUrl);
+        }
+        setSourceImage(prepared);
+        setCropModalMounted(true);
+        setCropModalOpen(true);
+      } catch (err: unknown) {
+        const msg =
+          err instanceof StencilApiError
+            ? err.message
+            : 'Não foi possível carregar essa imagem.';
+        setCaptureError(msg);
+        toast.error(msg);
+      } finally {
+        setCapturing(false);
+      }
+    },
+    [sourceImage?.previewUrl, captured?.previewUrl]
   );
 
   const handleSelectSample = useCallback(
@@ -420,13 +464,77 @@ export function App() {
       void loadStencilStudio();
       try {
         const file = await buildSampleFile(sample.id);
-        await handleSelectFile(file, sample.recommendedMode);
+        if (
+          sourceImage?.previewUrl &&
+          sourceImage.previewUrl !== captured?.previewUrl
+        ) {
+          URL.revokeObjectURL(sourceImage.previewUrl);
+        }
+        setSourceImage(null);
+        await commitCapturedFile(file, sample.recommendedMode);
       } catch {
         setCapturing(false);
         toast.error('Não foi possível abrir o exemplo no estúdio.');
       }
     },
-    [handleSelectFile]
+    [commitCapturedFile, sourceImage?.previewUrl, captured?.previewUrl]
+  );
+
+  const cropStageImage = sourceImage ?? captured;
+
+  const handleOpenCrop = useCallback(() => {
+    if (!cropStageImage) return;
+    setCropModalMounted(true);
+    setCropModalOpen(true);
+  }, [cropStageImage]);
+
+  const handleCancelCrop = useCallback(() => {
+    setCropModalOpen(false);
+    if (
+      route === 'home' &&
+      sourceImage?.previewUrl &&
+      sourceImage.previewUrl !== captured?.previewUrl
+    ) {
+      URL.revokeObjectURL(sourceImage.previewUrl);
+      setSourceImage(null);
+    }
+  }, [route, sourceImage?.previewUrl, captured?.previewUrl]);
+
+  const handleUseFullFromCrop = useCallback(async () => {
+    if (!cropStageImage) return;
+    setCropModalOpen(false);
+    await commitCapturedFile(
+      cropStageImage.file,
+      route === 'studio' ? params.mode : DEFAULT_PARAMS.mode
+    );
+  }, [cropStageImage, commitCapturedFile, route, params.mode]);
+
+  const handleConfirmCrop = useCallback(
+    async (crop: CropRect, rotateDeg: RotateDeg) => {
+      if (!cropStageImage) return;
+      setCropSubmitting(true);
+      try {
+        const croppedFile = await cropAndRotateImageFile(
+          cropStageImage.file,
+          crop,
+          rotateDeg
+        );
+        setCropModalOpen(false);
+        await commitCapturedFile(
+          croppedFile,
+          route === 'studio' ? params.mode : DEFAULT_PARAMS.mode
+        );
+      } catch (err: unknown) {
+        toast.error(
+          err instanceof StencilApiError
+            ? err.message
+            : 'Não foi possível recortar a imagem.'
+        );
+      } finally {
+        setCropSubmitting(false);
+      }
+    },
+    [cropStageImage, commitCapturedFile, route, params.mode]
   );
 
   const handleChangeParams = useCallback(
@@ -624,14 +732,22 @@ export function App() {
     setAiExtracting(false);
     setAiTask(null);
     if (captured?.previewUrl) URL.revokeObjectURL(captured.previewUrl);
+    if (
+      sourceImage?.previewUrl &&
+      sourceImage.previewUrl !== captured?.previewUrl
+    ) {
+      URL.revokeObjectURL(sourceImage.previewUrl);
+    }
     setCaptured(null);
+    setSourceImage(null);
+    setCropModalOpen(false);
     setStencilSafe(null);
     setOriginalJobId(null);
     setAiJobId(null);
     setBgJobId(null);
     setStudioError(null);
     setRoute('home');
-  }, [captured?.previewUrl, setStencilSafe]);
+  }, [captured?.previewUrl, sourceImage?.previewUrl, setStencilSafe]);
 
   const completeAuth = useCallback(
     async (call: Promise<{ user: AuthUser; plan: PlanStatus }>) => {
@@ -887,6 +1003,7 @@ export function App() {
             onOpenPaywall={openPaywall}
             onOpenAuth={() => openAuth('login')}
             onOpenSac={openSac}
+            onOpenCrop={cropStageImage ? handleOpenCrop : undefined}
             onRetake={handleRetake}
           />
         </Suspense>
@@ -990,6 +1107,21 @@ export function App() {
             doc={legalDoc}
             onChangeDoc={setLegalDoc}
             onOpenAccount={() => openAuth('login')}
+          />
+        </Suspense>
+      ) : null}
+
+      {cropModalMounted && cropStageImage ? (
+        <Suspense fallback={null}>
+          <ImageCropModal
+            open={cropModalOpen}
+            imageUrl={cropStageImage.previewUrl}
+            imageWidth={cropStageImage.width}
+            imageHeight={cropStageImage.height}
+            submitting={cropSubmitting}
+            onCancel={handleCancelCrop}
+            onUseFull={() => void handleUseFullFromCrop()}
+            onConfirmCrop={(crop, rot) => void handleConfirmCrop(crop, rot)}
           />
         </Suspense>
       ) : null}

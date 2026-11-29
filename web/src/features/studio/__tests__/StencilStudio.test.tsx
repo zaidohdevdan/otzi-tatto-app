@@ -45,6 +45,7 @@ describe('StencilStudio darkroom workbench', () => {
     const onChangeParams = vi.fn();
     const onExtractAI = vi.fn();
     const onRemoveBgAI = vi.fn();
+    const onOpenCrop = vi.fn();
 
     render(
       <StencilStudio
@@ -65,9 +66,13 @@ describe('StencilStudio darkroom workbench', () => {
         onOpenPaywall={vi.fn()}
         onOpenAuth={vi.fn()}
         onOpenSac={vi.fn()}
+        onOpenCrop={onOpenCrop}
         onRetake={vi.fn()}
       />
     );
+
+    fireEvent.click(screen.getByLabelText('Recortar foto livremente'));
+    expect(onOpenCrop).toHaveBeenCalledTimes(1);
 
     expect(screen.getByText('LINEART')).toBeInTheDocument();
     expect(screen.getByText('7,2 × 9,6 cm')).toBeInTheDocument();

@@ -1017,3 +1017,72 @@ func TestTokenUsageTelemetryTracking(t *testing.T) {
 		t.Fatalf("unexpected qwen usage snapshot: %+v", qwenUsage)
 	}
 }
+
+func TestAutoProviderSelectionAndGeminiProCascadeFallback(t *testing.T) {
+	// 1. Provider="auto" resolves to "gemini" when GeminiAPIKey is configured.
+	autoExt, err := NewClient(Config{
+		Provider:     "auto",
+		GeminiAPIKey: "test-key",
+	})
+	if err != nil {
+		t.Fatalf("NewClient Provider=auto failed: %v", err)
+	}
+	if autoExt.ProviderName() != "gemini" {
+		t.Fatalf("expected Provider=auto to resolve to gemini, got %q", autoExt.ProviderName())
+	}
+
+	// 2. When GeminiProModel fails with 503 on HD, extractGemini cascades to GeminiModel before falling back to vision.
+	var calledPaths []string
+	var outBuf bytes.Buffer
+	if err := png.Encode(&outBuf, makeVisionSceneImage(128, 128)); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	outPNG := outBuf.Bytes()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calledPaths = append(calledPaths, r.URL.Path)
+		if strings.Contains(r.URL.Path, "gemini-3-pro-image-preview") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"message":"overloaded"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []any{
+				map[string]any{
+					"content": map[string]any{
+						"parts": []any{
+							map[string]any{
+								"inlineData": map[string]string{
+									"mimeType": "image/png",
+									"data":     base64.StdEncoding.EncodeToString(outPNG),
+								},
+							},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{
+		Provider:       "auto",
+		GeminiAPIKey:   "test-gem",
+		GeminiModel:    "gemini-2.5-flash-image",
+		GeminiProModel: "gemini-3-pro-image-preview",
+		GeminiBaseURL:  srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	hdExt := client.(HDTattooExtractor)
+	img, prov, err := hdExt.ExtractTattooWithOptions(context.Background(), makeVisionSceneImage(200, 200), ExtractOptions{HD: true})
+	if err != nil || img == nil || prov != "gemini" {
+		t.Fatalf("expected cascade to gemini-2.5-flash-image to succeed, got img=%v prov=%q err=%v", img, prov, err)
+	}
+	if len(calledPaths) != 2 ||
+		!strings.Contains(calledPaths[0], "gemini-3-pro-image-preview") ||
+		!strings.Contains(calledPaths[1], "gemini-2.5-flash-image") {
+		t.Fatalf("expected cascade [pro -> base], got %v", calledPaths)
+	}
+}

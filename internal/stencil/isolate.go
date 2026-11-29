@@ -1539,7 +1539,7 @@ func isolateColorTattooFromSkin(work *image.NRGBA, guidance *SemanticGuidance) (
 			maxC := max(r, max(g, bl))
 			minC := min(r, min(g, bl))
 			sat := (maxC - minC) / (maxC + 1.0)
-			warm := r > g+8.0 && g > bl+4.0 && l > 75.0 && l < 235.0 && grad < 14.0 && sat < 0.42
+			warm := r > g+8.0 && g > bl+4.0 && l > 75.0 && l < 238.0 && grad < 14.0 && (sat < 0.42 || (sat < 0.65 && l > 120.0 && grad < 9.5))
 			isWarmSkin[idx] = warm
 
 			if !warm || (semExclude != nil && semExclude[idx]) {

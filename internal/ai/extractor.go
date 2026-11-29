@@ -52,34 +52,34 @@ var (
 	ErrInvalidAIImage = errors.New("a IA não retornou uma imagem válida")
 )
 
-const tattooExtractionPrompt = `Transform ONLY the tattooed design into a clean 2D tattoo thermal transfer stencil (pure #000000 black ink lines on pure solid #FFFFFF white background).
+const tattooExtractionPrompt = `Transform ONLY the single primary tattooed design into a clean 2D tattoo thermal transfer stencil (pure #000000 black ink lines on pure solid #FFFFFF white background).
 Rules:
-1. Remove 100% of skin, pores, skin tone/glare, hair, clothing, background, limb silhouette edges, and any screenshot/app UI overlays (social icons, text, counters, buttons).
-2. Convert ALL shading, color fills, watercolor splashes, and gradients into pure linework: crisp delimited outer contours and clean internal boundaries (e.g., colored puzzle pieces/shapes become crisp open outlines).
+1. If the photo shows a full body, distant scenery, or multiple tattoos, extract ONLY the primary / largest focal tattoo and completely remove 100% of skin, warm/orange skin glare, pores, hair, clothing, room objects, wall murals/drawings in the background, secondary distant tattoos, and screenshot UI overlays.
+2. Convert ALL shading, color fills, watercolor splashes, and gradients into pure linework: crisp delimited outer contours and clean internal boundaries (e.g., colored shapes become crisp open outlines).
 3. Represent realistic depth/shadows ONLY using delicate micro-stippling (fine dotwork) and light guide lines — ZERO solid black/gray blocks, ZERO dark smudges.
-4. Unwrap gentle arm/leg curvature so the stencil reads flat front-on with 100% original anatomical and motif proportions.
+4. Unwrap gentle arm/leg/hip curvature so the stencil reads flat front-on with 100% original anatomical and motif proportions.
 5. Output ONLY the clean isolated tattoo stencil centered on pure #FFFFFF white, ready for thermal stencil paper.`
 
-const tattooExtractionPromptHD = `PRO STUDIO THERMAL STENCIL MASTER: Redraw ONLY the tattooed design as an ultra-crisp 2D tattoo stencil master in pure #000000 black ink on pure #FFFFFF white background.
+const tattooExtractionPromptHD = `PRO STUDIO THERMAL STENCIL MASTER: Redraw ONLY the single primary tattooed design as an ultra-crisp 2D tattoo stencil master in pure #000000 black ink on pure #FFFFFF white background.
 Rules:
-1. Erase 100% of human skin, pores, lighting shadows, limb contours, hair, clothing, background scenery, and any social/screenshot UI icons, text, or frames.
+1. If the photo shows a full body or multiple tattoos, isolate ONLY the primary focal tattoo and erase 100% of human skin, warm/orange lighting shadows, limb contours, hair, clothing, background scenery, wall art/sketches, secondary distant tattoos, and any UI overlays.
 2. Output razor-sharp, unbroken outer outlines and fine internal linework — NO gray washes, NO solid color fills, NO watercolor blobs, NO gradient blocks; render colored motifs as clean hollow outlines.
 3. Map realistic shadows and volume ONLY with fine hand-drawn micro-stippling (delicate dotwork) and subtle structural contour lines so the tattoo artist has an exact stencil guide.
-4. Gently flatten cylindrical limb foreshortening into an undistorted 2D layout preserving 100% original pose, fingers, facial features, and fine details.
+4. Gently flatten cylindrical limb/body foreshortening into an undistorted 2D layout preserving 100% original pose, facial features, petals, filigree, and fine details.
 5. Pure #FFFFFF white paper background only — zero halos, zero gray haze, zero borders.`
 
-const tattooSemanticVisionPrompt = `Detect tattoo regions in [ymin,xmin,ymax,xmax] integers in [0,1000]:
-- "tattoo_box": tightest box around ALL tattoo ink.
-- "tattoo_parts": 6-14 tight [ymin,xmin,ymax,xmax] boxes on distinct inked motifs (no whole-half boxes).
-- "exclude_boxes": [ymin,xmin,ymax,xmax] boxes covering clutter (clothing, logos, jewelry, background, dark limb edges).
-- "tattoo_polygon": 20-36 clockwise [y,x] vertices hugging ONLY the tattoo ink silhouette.
+const tattooSemanticVisionPrompt = `Detect ONLY the single primary/largest focal tattoo on skin in [ymin,xmin,ymax,xmax] integers in [0,1000]:
+- "tattoo_box": tightest box around ALL ink of the single primary tattoo (do NOT include wall paintings, background art, or smaller distant limb tattoos).
+- "tattoo_parts": 6-14 tight [ymin,xmin,ymax,xmax] boxes on distinct inked motifs of that primary tattoo.
+- "exclude_boxes": [ymin,xmin,ymax,xmax] boxes covering clutter (clothing, hair, room/wall murals, background objects, jewelry, dark limb edges, secondary tattoos).
+- "tattoo_polygon": 20-36 clockwise [y,x] vertices hugging ONLY that primary tattoo ink silhouette.
 JSON only: {"tattoo_box":[y0,x0,y1,x1],"tattoo_parts":[[y0,x0,y1,x1],...],"exclude_boxes":[[y0,x0,y1,x1],...],"tattoo_polygon":[[y,x],...]}`
 
-const tattooSemanticVisionPromptHD = `HIGH-PRECISION HD VISION: Detect tattoo regions in [ymin,xmin,ymax,xmax] integers in [0,1000]:
-- "tattoo_box": tightest box enclosing ALL tattoo ink.
-- "tattoo_parts": 8-18 tight [ymin,xmin,ymax,xmax] boxes on distinct inked motifs/linework clusters (exclude bare skin gaps).
-- "exclude_boxes": [ymin,xmin,ymax,xmax] boxes on non-tattoo clutter (clothes, logos, jewelry, room, skin glare/shadows).
-- "tattoo_polygon": 28-48 clockwise [y,x] vertices hugging ONLY the tattooed ink outer edge.
+const tattooSemanticVisionPromptHD = `HIGH-PRECISION HD VISION: Detect ONLY the single primary/largest focal tattoo on skin in [ymin,xmin,ymax,xmax] integers in [0,1000]:
+- "tattoo_box": tightest box enclosing ALL ink of the single primary tattoo (exclude background wall art, clothing, and secondary distant tattoos).
+- "tattoo_parts": 8-18 tight [ymin,xmin,ymax,xmax] boxes on distinct inked motifs/linework clusters of that primary tattoo (exclude bare skin gaps).
+- "exclude_boxes": [ymin,xmin,ymax,xmax] boxes on non-tattoo clutter (clothes, hair, wall murals, room objects, skin glare/shadows, secondary tattoos).
+- "tattoo_polygon": 28-48 clockwise [y,x] vertices hugging ONLY the primary tattooed ink outer edge.
 JSON only: {"tattoo_box":[y0,x0,y1,x1],"tattoo_parts":[[y0,x0,y1,x1],...],"exclude_boxes":[[y0,x0,y1,x1],...],"tattoo_polygon":[[y,x],...]}`
 
 const tattooBoxVisionPrompt = `Locate ONLY the tattoo ink in [0,1000]. Exclude clothing, background, jewelry, and bare limb outside ink.
@@ -334,7 +334,7 @@ func NewClient(cfg Config) (TattooExtractor, error) {
 		cfg.DashScopeBaseURL = defaultDashScopeBaseURL
 	}
 
-	if cfg.Provider == "" {
+	if cfg.Provider == "" || cfg.Provider == "auto" {
 		switch {
 		case cfg.GeminiAPIKey != "":
 			cfg.Provider = "gemini"
@@ -760,10 +760,14 @@ type geminiBlob struct {
 }
 
 func (c *Client) extractGemini(ctx context.Context, pngBytes []byte, opts ExtractOptions) (image.Image, string, error) {
-	modelName := c.cfg.GeminiModel
+	var models []string
 	if opts.HD && c.cfg.GeminiProModel != "" {
-		modelName = c.cfg.GeminiProModel
+		models = append(models, c.cfg.GeminiProModel)
 	}
+	if c.cfg.GeminiModel != "" && (len(models) == 0 || models[0] != c.cfg.GeminiModel) {
+		models = append(models, c.cfg.GeminiModel)
+	}
+
 	payload := map[string]any{
 		"contents": []any{
 			map[string]any{
@@ -790,12 +794,29 @@ func (c *Client) extractGemini(ctx context.Context, pngBytes []byte, opts Extrac
 		return nil, "gemini", fmt.Errorf("%w: falha ao serializar requisição Gemini", ErrUpstreamFailed)
 	}
 
+	var lastErr error
+	for idx, modelName := range models {
+		img, callErr := c.callGeminiImageModel(ctx, modelName, rawBody, opts)
+		if callErr == nil {
+			return img, "gemini", nil
+		}
+		lastErr = callErr
+		if idx+1 < len(models) && !errors.Is(callErr, ErrUpstreamAuth) && ctx.Err() == nil {
+			log.Printf("[AI:gemini] model=%s failed (%v), cascading to next model=%s", modelName, callErr, models[idx+1])
+			continue
+		}
+		return nil, "gemini", callErr
+	}
+	return nil, "gemini", lastErr
+}
+
+func (c *Client) callGeminiImageModel(ctx context.Context, modelName string, rawBody []byte, opts ExtractOptions) (image.Image, error) {
 	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", c.cfg.GeminiBaseURL, url.PathEscape(modelName))
 	log.Printf("[AI:gemini] calling model=%s task=%s hd=%v payload_bytes=%d", modelName, opts.Task, opts.HD, len(rawBody))
 	callStart := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
 	if err != nil {
-		return nil, "gemini", fmt.Errorf("%w: URL inválida", ErrUpstreamFailed)
+		return nil, fmt.Errorf("%w: URL inválida", ErrUpstreamFailed)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", c.cfg.GeminiAPIKey)
@@ -804,9 +825,9 @@ func (c *Client) extractGemini(ctx context.Context, pngBytes []byte, opts Extrac
 	if err != nil {
 		log.Printf("[AI:gemini] model=%s -> network err (%dms): %v", modelName, time.Since(callStart).Milliseconds(), err)
 		if ctx.Err() != nil {
-			return nil, "gemini", ctx.Err()
+			return nil, ctx.Err()
 		}
-		return nil, "gemini", fmt.Errorf("%w: erro de rede com Gemini", ErrUpstreamFailed)
+		return nil, fmt.Errorf("%w: erro de rede com Gemini", ErrUpstreamFailed)
 	}
 	defer resp.Body.Close()
 
@@ -814,19 +835,24 @@ func (c *Client) extractGemini(ctx context.Context, pngBytes []byte, opts Extrac
 	elapsedMs := time.Since(callStart).Milliseconds()
 	if err != nil {
 		log.Printf("[AI:gemini] model=%s -> HTTP %d read err (%dms): %v", modelName, resp.StatusCode, elapsedMs, err)
-		return nil, "gemini", fmt.Errorf("%w: erro ao ler resposta do Gemini", ErrUpstreamFailed)
+		return nil, fmt.Errorf("%w: erro ao ler resposta do Gemini", ErrUpstreamFailed)
 	}
 
 	if err := mapUpstreamHTTPStatus("gemini", resp.StatusCode, respBytes); err != nil {
 		log.Printf("[AI:gemini] model=%s -> HTTP %d (%dms) err=%v", modelName, resp.StatusCode, elapsedMs, err)
-		return nil, "gemini", err
+		return nil, err
 	}
 	c.recordGeminiUsage("gemini", modelName, respBytes)
 
 	var parsed struct {
+		PromptFeedback struct {
+			BlockReason string `json:"blockReason"`
+		} `json:"promptFeedback"`
 		Candidates []struct {
-			Content struct {
+			FinishReason string `json:"finishReason"`
+			Content      struct {
 				Parts []struct {
+					Text            string      `json:"text"`
 					InlineData      *geminiBlob `json:"inlineData"`
 					InlineDataSnake *geminiBlob `json:"inline_data"`
 				} `json:"parts"`
@@ -834,10 +860,14 @@ func (c *Client) extractGemini(ctx context.Context, pngBytes []byte, opts Extrac
 		} `json:"candidates"`
 	}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
-		return nil, "gemini", fmt.Errorf("%w: resposta JSON inválida do Gemini", ErrUpstreamFailed)
+		return nil, fmt.Errorf("%w: resposta JSON inválida do Gemini", ErrUpstreamFailed)
 	}
 
+	var finishReason string
 	for _, cand := range parsed.Candidates {
+		if finishReason == "" {
+			finishReason = cand.FinishReason
+		}
 		for _, part := range cand.Content.Parts {
 			blob := part.InlineData
 			if blob == nil {
@@ -846,17 +876,18 @@ func (c *Client) extractGemini(ctx context.Context, pngBytes []byte, opts Extrac
 			if blob != nil && strings.TrimSpace(blob.Data) != "" {
 				img, err := decodeAndCapBase64Image(blob.Data)
 				if err != nil {
-					return nil, "gemini", err
+					return nil, err
 				}
 				ib := img.Bounds()
 				log.Printf("[AI:gemini] ok model=%s dims=%dx%d (%dms)", modelName, ib.Dx(), ib.Dy(), elapsedMs)
-				return img, "gemini", nil
+				return img, nil
 			}
 		}
 	}
 
-	log.Printf("[AI:gemini] model=%s -> HTTP %d (%dms) no image in response", modelName, resp.StatusCode, elapsedMs)
-	return nil, "gemini", ErrInvalidAIImage
+	log.Printf("[AI:gemini] model=%s -> HTTP %d (%dms) no image in response finishReason=%q blockReason=%q",
+		modelName, resp.StatusCode, elapsedMs, finishReason, parsed.PromptFeedback.BlockReason)
+	return nil, ErrInvalidAIImage
 }
 
 type geminiVisionBoxEntry struct {

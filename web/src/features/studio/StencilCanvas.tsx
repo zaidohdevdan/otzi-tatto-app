@@ -1,6 +1,20 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Lock, Sparkles } from 'lucide-react';
 import clsx from 'clsx';
+import {
+  buildAdaptiveCursorCss,
+  createImageLumaGrid,
+  CursorTone,
+  ImageLumaGrid,
+  resolveCursorToneFromLuma,
+  sampleLumaAtNormalizedPoint,
+} from '@/lib/adaptiveCursor';
 import {
   computeContainedImageRect,
   MAX_STROKE_POINTS,
@@ -54,6 +68,27 @@ export function StencilCanvas({
     null
   );
   const [pendingStrokes, setPendingStrokes] = useState<EraseStroke[]>([]);
+  const lumaGridRef = useRef<ImageLumaGrid | null>(null);
+  const defaultCursorTone: CursorTone =
+    surface === 'darkroom' ? 'light' : 'dark';
+  const [eraserCursorTone, setEraserCursorTone] =
+    useState<CursorTone>(defaultCursorTone);
+  const eraserCursorToneRef = useRef<CursorTone>(defaultCursorTone);
+
+  const setAdaptiveEraserTone = useCallback((next: CursorTone) => {
+    if (next !== eraserCursorToneRef.current) {
+      eraserCursorToneRef.current = next;
+      setEraserCursorTone(next);
+    }
+  }, []);
+
+  useEffect(() => {
+    setAdaptiveEraserTone(defaultCursorTone);
+  }, [defaultCursorTone, setAdaptiveEraserTone]);
+
+  useEffect(() => {
+    lumaGridRef.current = null;
+  }, [stencil?.previewUrl]);
 
   useEffect(() => {
     if (!loading) {
@@ -106,11 +141,42 @@ export function StencilCanvas({
     };
   };
 
+  const updateEraserCursorTone = useCallback(
+    (x: number, y: number) => {
+      const grid = lumaGridRef.current;
+      if (
+        !grid ||
+        imageRect.width <= 0 ||
+        imageRect.height <= 0 ||
+        x < imageRect.x ||
+        x > imageRect.x + imageRect.width ||
+        y < imageRect.y ||
+        y > imageRect.y + imageRect.height
+      ) {
+        setAdaptiveEraserTone(defaultCursorTone);
+        return;
+      }
+      const nx = (x - imageRect.x) / imageRect.width;
+      const ny = (y - imageRect.y) / imageRect.height;
+      const luma = sampleLumaAtNormalizedPoint(
+        grid,
+        nx,
+        ny,
+        surface === 'darkroom'
+      );
+      setAdaptiveEraserTone(
+        resolveCursorToneFromLuma(luma, eraserCursorToneRef.current)
+      );
+    },
+    [imageRect, surface, defaultCursorTone, setAdaptiveEraserTone]
+  );
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!eraserActive || !stencil) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const { x, y } = toLocalCoords(e);
     setCursorPos({ x, y });
+    updateEraserCursorTone(x, y);
     const pt = pointerToNormalizedPoint(x, y, imageRect, tipScreenRadiusPx);
     if (!pt) {
       activeStrokeRef.current = null;
@@ -129,6 +195,7 @@ export function StencilCanvas({
     if (!eraserActive || !stencil) return;
     const { x, y } = toLocalCoords(e);
     setCursorPos({ x, y });
+    updateEraserCursorTone(x, y);
     const cur = activeStrokeRef.current;
     if (!cur) return;
     const pt = pointerToNormalizedPoint(x, y, imageRect, tipScreenRadiusPx);
@@ -191,6 +258,12 @@ export function StencilCanvas({
                 src={stencil.previewUrl}
                 alt="Decalque preparado em estúdio"
                 draggable={false}
+                onLoad={(e) => {
+                  lumaGridRef.current = createImageLumaGrid(
+                    e.currentTarget,
+                    '#ffffff'
+                  );
+                }}
                 data-transitioning={loading ? 'true' : 'false'}
                 className={clsx(
                   'otzi-state-blur h-full w-full object-contain',
@@ -253,14 +326,25 @@ export function StencilCanvas({
               ) : null;
             })}
             {eraserActive && cursorPos ? (
-              <circle
-                cx={cursorPos.x}
-                cy={cursorPos.y}
-                r={tipScreenRadiusPx}
-                stroke="#ea580c"
-                strokeWidth={1.75}
-                fill="rgba(234,88,12,0.14)"
-              />
+              <g>
+                <circle
+                  cx={cursorPos.x}
+                  cy={cursorPos.y}
+                  r={tipScreenRadiusPx}
+                  stroke={eraserCursorTone === 'dark' ? '#000000' : '#ffffff'}
+                  strokeOpacity={0.65}
+                  strokeWidth={3.2}
+                  fill="none"
+                />
+                <circle
+                  cx={cursorPos.x}
+                  cy={cursorPos.y}
+                  r={tipScreenRadiusPx}
+                  stroke="#ea580c"
+                  strokeWidth={1.75}
+                  fill="rgba(234,88,12,0.14)"
+                />
+              </g>
             ) : null}
           </svg>
         ) : null}
@@ -268,6 +352,7 @@ export function StencilCanvas({
         {eraserActive && stencil && !compareMode ? (
           <div
             data-testid="eraser-pointer-layer"
+            data-cursor-tone={eraserCursorTone}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={finishStroke}
@@ -275,12 +360,19 @@ export function StencilCanvas({
               activeStrokeRef.current = null;
               setActiveStroke(null);
               setCursorPos(null);
+              setAdaptiveEraserTone(defaultCursorTone);
             }}
             onPointerLeave={() => {
-              if (!activeStrokeRef.current) setCursorPos(null);
+              if (!activeStrokeRef.current) {
+                setCursorPos(null);
+                setAdaptiveEraserTone(defaultCursorTone);
+              }
             }}
-            style={{ touchAction: 'none' }}
-            className="absolute inset-0 z-10 cursor-crosshair"
+            style={{
+              touchAction: 'none',
+              cursor: buildAdaptiveCursorCss('crosshair', eraserCursorTone),
+            }}
+            className="absolute inset-0 z-10"
           />
         ) : null}
 
