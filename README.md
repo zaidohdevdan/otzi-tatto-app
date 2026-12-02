@@ -159,12 +159,16 @@ A stack de produção definida em [docker-compose.prod.yml](file:///home/zaidoh/
 | `OTZI_JWT_SECRET` | Segredo HS256 dos tokens (mín. 32 bytes em produção) | — |
 | `ALLOWED_ORIGINS` | Origens permitidas no CORS separadas por vírgula | — |
 | `OTZI_TRUSTED_PROXIES` | IPs/CIDRs de proxies reversos confiáveis | — |
-| `OTZI_AI_PROVIDER` | Provedor IA (`auto`, `gemini`, `gemini_vision`, `qwen_vision`) | `auto` |
+| `OTZI_AI_PROVIDER` | Provedor IA (`auto`, `cloudflare`, `gemini`, `gemini_vision`, `qwen_vision`) | `auto` |
 | `OTZI_GEMINI_API_KEY` | Chave da API Google Gemini | — |
 | `OTZI_GEMINI_IMAGE_MODEL` | Modelo padrão de imagem Gemini | `gemini-2.5-flash-image` |
 | `OTZI_GEMINI_VISION_MODEL` | Modelo Vision de fallback Gemini | `gemini-3.5-flash-lite` |
 | `OTZI_GEMINI_PRO_IMAGE_MODEL` | Modelo de imagem IA HD Pro | `gemini-3-pro-image-preview` |
 | `OTZI_DASHSCOPE_API_KEY` | Chave Alibaba DashScope / Qwen (opcional) | — |
+| `OTZI_CLOUDFLARE_ACCOUNT_ID` | Account ID da Cloudflare para Workers AI | — |
+| `OTZI_CLOUDFLARE_API_TOKEN` | API Token Cloudflare com permissão Workers AI | — |
+| `OTZI_CLOUDFLARE_IMAGE_MODEL` | Modelo padrão de imagem Cloudflare | `@cf/black-forest-labs/flux-2-klein-4b` |
+| `OTZI_CLOUDFLARE_PRO_IMAGE_MODEL` | Modelo HD Pro de imagem Cloudflare | `@cf/black-forest-labs/flux-2-klein-9b` |
 | `OTZI_BILLING_MODE` | `mock` (dev), `mercadopago` (web) ou `revenuecat` | `mock` |
 | `OTZI_PUBLIC_URL` | URL pública HTTPS usada como retorno/webhook no checkout | — |
 | `OTZI_MP_ACCESS_TOKEN` | Access Token da aplicação Mercado Pago | — |
