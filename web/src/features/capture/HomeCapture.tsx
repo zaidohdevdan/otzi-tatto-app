@@ -13,11 +13,7 @@ import clsx from 'clsx';
 import { OtziLogo } from '@/components/OtziLogo';
 import { StudioBackdrop } from '@/components/StudioBackdrop';
 import type { LegalDoc } from '@/features/legal/LegalDrawer';
-import {
-  STUDIO_DEMO_SAMPLES,
-  StudioDemoSample,
-  StudioDemoSampleId,
-} from '@/lib/demoSamples';
+import { STUDIO_DEMO_SAMPLES, StudioDemoSample } from '@/lib/demoSamples';
 import { AuthUser, PlanTier } from '@/lib/types';
 
 export interface HomeCaptureProps {
@@ -35,113 +31,21 @@ export interface HomeCaptureProps {
   onSelectSample: (sample: StudioDemoSample) => void;
 }
 
-function SampleThumb({ id }: { id: StudioDemoSampleId }) {
-  if (id === 'lion-realism') {
-    return (
-      <svg
-        viewBox="0 0 48 48"
-        aria-hidden="true"
-        className="h-7 w-7 shrink-0 rounded-lg border border-white/10 bg-[#161419] p-1 sm:h-8 sm:w-8"
-      >
-        <circle
-          cx="24"
-          cy="24"
-          r="18"
-          fill="none"
-          stroke="#a8a29e"
-          strokeWidth="1.5"
-          strokeDasharray="3 2"
-        />
-        <ellipse
-          cx="24"
-          cy="25"
-          rx="10"
-          ry="12"
-          fill="#d6d3d1"
-          fillOpacity="0.18"
-          stroke="#faf7f2"
-          strokeWidth="1.5"
-        />
-        <circle cx="20" cy="22" r="1.7" fill="#fb923c" />
-        <circle cx="28" cy="22" r="1.7" fill="#fb923c" />
-        <path d="M21 28 L24 31 L27 28 Z" fill="#faf7f2" />
-      </svg>
-    );
-  }
-  if (id === 'rose-dagger') {
-    return (
-      <svg
-        viewBox="0 0 48 48"
-        aria-hidden="true"
-        className="h-7 w-7 shrink-0 rounded-lg border border-white/10 bg-[#161419] p-1 sm:h-8 sm:w-8"
-      >
-        <path
-          d="M16 11 L32 37"
-          stroke="#e2e8f0"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-        />
-        <path
-          d="M14 19 L22 14"
-          stroke="#f59e0b"
-          strokeWidth="2"
-          strokeLinecap="round"
-        />
-        <circle
-          cx="25"
-          cy="25"
-          r="9"
-          fill="#dc2626"
-          fillOpacity="0.35"
-          stroke="#f87171"
-          strokeWidth="1.6"
-        />
-        <path
-          d="M22 25 C22 22, 28 22, 27 26 C26 29, 21 28, 22 25"
-          fill="none"
-          stroke="#fecaca"
-          strokeWidth="1.4"
-        />
-      </svg>
-    );
-  }
+function SampleThumb({ sample }: { sample: StudioDemoSample }) {
   return (
-    <svg
-      viewBox="0 0 48 48"
-      aria-hidden="true"
-      className="h-7 w-7 shrink-0 rounded-lg border border-white/10 bg-[#161419] p-1 sm:h-8 sm:w-8"
-    >
-      <circle
-        cx="24"
-        cy="24"
-        r="16"
-        fill="none"
-        stroke="#faf7f2"
-        strokeWidth="1.4"
+    <div className="relative aspect-[4/3] w-full overflow-hidden rounded-lg border border-white/10 bg-[#161419]">
+      <img
+        src={sample.imageUrl}
+        alt={sample.alt}
+        loading="lazy"
+        decoding="async"
+        className="h-full w-full object-cover object-center transition-transform duration-300 group-hover:scale-105"
       />
-      <circle
-        cx="24"
-        cy="24"
-        r="9"
-        fill="none"
-        stroke="#fb923c"
-        strokeWidth="1.2"
-        strokeDasharray="2 2"
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-black/10"
       />
-      <path
-        d="M24 8 L28 24 L24 40 L20 24 Z"
-        fill="none"
-        stroke="#faf7f2"
-        strokeWidth="1.2"
-      />
-      <path
-        d="M8 24 L24 20 L40 24 L24 28 Z"
-        fill="none"
-        stroke="#faf7f2"
-        strokeWidth="1.2"
-      />
-      <circle cx="24" cy="24" r="2.2" fill="#fb923c" />
-    </svg>
+    </div>
   );
 }
 
@@ -393,7 +297,7 @@ export function HomeCapture({
               Exemplos do Estúdio
             </span>
             <span className="text-[10px] font-medium text-stone-500">
-              6 estilos na prévia
+              Tattoos reais · 6 estilos
             </span>
           </div>
 
@@ -405,9 +309,9 @@ export function HomeCapture({
                 disabled={capturing}
                 onClick={() => onSelectSample(sample)}
                 aria-label={`Testar exemplo ${sample.title} (${sample.badge})`}
-                className="otzi-pressable otzi-hover-surface otzi-hover-border flex flex-col items-center justify-center rounded-xl border border-white/[0.08] bg-[#111014] p-2 text-center transition-colors sm:p-2.5 disabled:opacity-55"
+                className="group otzi-pressable otzi-hover-surface otzi-hover-border flex flex-col items-center justify-center rounded-xl border border-white/[0.08] bg-[#111014] p-1.5 text-center transition-colors sm:p-2 disabled:opacity-55"
               >
-                <SampleThumb id={sample.id} />
+                <SampleThumb sample={sample} />
                 <span className="mt-1.5 block w-full truncate text-[11px] font-semibold text-[#faf7f2] sm:text-xs">
                   {sample.title}
                 </span>
