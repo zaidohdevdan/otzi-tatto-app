@@ -1,0 +1,149 @@
+networks:
+  otzi_internal:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+  assecce_web-net:
+    external: true
+    name: assecce_web-net
+
+services:
+  postgres:
+    build:
+      context: ./deploy/postgres
+      dockerfile: Dockerfile
+    container_name: otzi-postgres-prod
+    restart: unless-stopped
+    networks:
+      - otzi_internal
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-otzi}
+      POSTGRES_USER: ${POSTGRES_USER:-otzi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - otzi_pgdata:/var/lib/postgresql/data
+      - otzi_pgcerts:/var/lib/postgresql/certs
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-otzi} -d ${POSTGRES_DB:-otzi}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: otzi-api-prod
+    restart: unless-stopped
+    networks:
+      - otzi_internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      OTZI_ENV: production
+      PORT: "8080"
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-otzi}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-otzi}?sslmode=require}
+      OTZI_JWT_SECRET: ${OTZI_JWT_SECRET:?OTZI_JWT_SECRET is required (>= 32 bytes)}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://${OTZI_DOMAIN:?OTZI_DOMAIN is required}}
+      OTZI_TRUSTED_PROXIES: ${OTZI_TRUSTED_PROXIES:-172.16.0.0/12}
+      OTZI_AI_PROVIDER: ${OTZI_AI_PROVIDER:-auto}
+      OTZI_GEMINI_API_KEY: ${OTZI_GEMINI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OTZI_GEMINI_IMAGE_MODEL: ${OTZI_GEMINI_IMAGE_MODEL:-gemini-2.5-flash-image}
+      OTZI_GEMINI_VISION_MODEL: ${OTZI_GEMINI_VISION_MODEL:-gemini-3.5-flash-lite}
+      OTZI_GEMINI_PRO_IMAGE_MODEL: ${OTZI_GEMINI_PRO_IMAGE_MODEL:-gemini-3-pro-image-preview}
+      OTZI_GEMINI_PRO_VISION_MODEL: ${OTZI_GEMINI_PRO_VISION_MODEL:-}
+      OTZI_DASHSCOPE_API_KEY: ${OTZI_DASHSCOPE_API_KEY:-}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      OTZI_CLOUDFLARE_ACCOUNT_ID: ${OTZI_CLOUDFLARE_ACCOUNT_ID:-}
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      OTZI_CLOUDFLARE_API_TOKEN: ${OTZI_CLOUDFLARE_API_TOKEN:-}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+      OTZI_CLOUDFLARE_IMAGE_MODEL: ${OTZI_CLOUDFLARE_IMAGE_MODEL:-@cf/black-forest-labs/flux-2-klein-4b}
+      OTZI_CLOUDFLARE_PRO_IMAGE_MODEL: ${OTZI_CLOUDFLARE_PRO_IMAGE_MODEL:-@cf/black-forest-labs/flux-2-klein-9b}
+      OTZI_CLOUDFLARE_BASE_URL: ${OTZI_CLOUDFLARE_BASE_URL:-}
+      OTZI_BILLING_MODE: ${OTZI_BILLING_MODE:-mercadopago}
+      OTZI_PUBLIC_URL: ${OTZI_PUBLIC_URL:-https://${OTZI_DOMAIN:?OTZI_DOMAIN is required}}
+      OTZI_MP_ACCESS_TOKEN: ${OTZI_MP_ACCESS_TOKEN:?OTZI_MP_ACCESS_TOKEN is required}
+      OTZI_MP_WEBHOOK_SECRET: ${OTZI_MP_WEBHOOK_SECRET:?OTZI_MP_WEBHOOK_SECRET is required}
+      OTZI_MP_SANDBOX: ${OTZI_MP_SANDBOX:-false}
+      OTZI_MP_PLUS_PRICE_BRL: ${OTZI_MP_PLUS_PRICE_BRL:-29.90}
+      OTZI_MP_PRO_PRICE_BRL: ${OTZI_MP_PRO_PRICE_BRL:-59.90}
+      OTZI_REVENUECAT_WEBHOOK_AUTH: ${OTZI_REVENUECAT_WEBHOOK_AUTH:-}
+      OTZI_REVENUECAT_API_KEY: ${OTZI_REVENUECAT_API_KEY:-}
+      OTZI_REVENUECAT_PLUS_ENTITLEMENT: ${OTZI_REVENUECAT_PLUS_ENTITLEMENT:-plus}
+      OTZI_REVENUECAT_PRO_ENTITLEMENT: ${OTZI_REVENUECAT_PRO_ENTITLEMENT:-pro}
+      OTZI_AI_GLOBAL_DAILY_CAP: ${OTZI_AI_GLOBAL_DAILY_CAP:-500}
+      OTZI_SMTP_HOST: ${OTZI_SMTP_HOST:-}
+      OTZI_SMTP_PORT: ${OTZI_SMTP_PORT:-587}
+      OTZI_SMTP_USER: ${OTZI_SMTP_USER:-}
+      OTZI_SMTP_PASS: ${OTZI_SMTP_PASS:-}
+      OTZI_SMTP_TLS_MODE: ${OTZI_SMTP_TLS_MODE:-auto}
+      OTZI_MAIL_FROM: ${OTZI_MAIL_FROM:-}
+      OTZI_MAIL_FROM_NAME: ${OTZI_MAIL_FROM_NAME:-Ötzi Tattoo}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+  caddy:
+    build:
+      context: .
+      dockerfile: deploy/caddy/Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-}
+        VITE_SUPPORT_WHATSAPP_URL: ${VITE_SUPPORT_WHATSAPP_URL:-}
+        VITE_SUPPORT_EMAIL: ${VITE_SUPPORT_EMAIL:-}
+    container_name: otzi-caddy-prod
+    restart: unless-stopped
+    networks:
+      otzi_internal:
+      assecce_web-net:
+        aliases:
+          - otzi-web
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - ./deploy/caddy/Caddyfile.internal:/etc/caddy/Caddyfile:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:80/health"]
+      interval: 15s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+volumes:
+  otzi_pgdata:
+  otzi_pgcerts:
